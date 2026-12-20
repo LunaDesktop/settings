@@ -5,11 +5,14 @@
 //! testować bez okna.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use libluna_core::{
-    Accent, GreeterSettings, IconTheme, LockWallpaper, OutputMode, ThemePreference,
+    Accent, DecorationsPreference, GreeterSettings, IconTheme, LockWallpaper, OutputMode,
+    PanelLook, PanelPosition, ThemePreference, TrayStyle,
 };
-use libluna_i18n::{tr, tr_args};
+use libluna_i18n::LunaI18n;
+use libluna_render::ImageData;
 use libluna_widgets::IconName;
 use luna::equalizer::{Preset, BAND_LABELS, MAX_GAIN_DB};
 use luna::network::Security;
@@ -20,8 +23,10 @@ use crate::app::SettingsApp;
 /// Strona centrum ustawień.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Page {
-    #[default]
     Appearance,
+    #[default]
+    General,
+    Storage,
     Login,
     LockScreen,
     Notifications,
@@ -44,8 +49,10 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 20] = [
+    pub const ALL: [Page; 22] = [
         Page::Appearance,
+        Page::General,
+        Page::Storage,
         Page::Login,
         Page::LockScreen,
         Page::Notifications,
@@ -71,6 +78,8 @@ impl Page {
     pub fn slug(self) -> &'static str {
         match self {
             Page::Appearance => "appearance",
+            Page::General => "general",
+            Page::Storage => "storage",
             Page::Login => "login",
             Page::LockScreen => "lock-screen",
             Page::Notifications => "notifications",
@@ -103,6 +112,8 @@ impl Page {
     pub fn title_key(self) -> &'static str {
         match self {
             Page::Appearance => "Appearance and Icons",
+            Page::General => "General",
+            Page::Storage => "Storage",
             Page::Login => "Login Screen",
             Page::LockScreen => "Lock Screen",
             Page::Notifications => "Notifications",
@@ -114,50 +125,26 @@ impl Page {
             Page::DefaultApps => "Default Applications",
             Page::Network => "Network",
             Page::Bluetooth => "Bluetooth",
-            Page::Input => "Keyboard and Mouse",
+            Page::Input => "Input Devices",
             Page::Shortcuts => "Keyboard Shortcuts",
-            Page::Displays => "Displays",
+            Page::Displays => "Screen",
             Page::Sound => "Sound",
-            Page::Power => "Power",
+            Page::Power => "Battery",
             Page::Printers => "Printers",
             Page::System => "System",
-            Page::About => "About Luna",
-        }
-    }
-
-    /// Klucz tłumaczenia opisu strony.
-    pub fn subtitle_key(self) -> &'static str {
-        match self {
-            Page::Appearance => "Theme, colors and icons in one place",
-            Page::Login => "Wallpaper and colors of the sign-in screen",
-            Page::LockScreen => "Look of your lock screen (no administrator needed)",
-            Page::Notifications => "Control notifications and history",
-            Page::Security => "Apps using microphone, camera and network",
-            Page::Language => "Language, formats and time zone",
-            Page::Workspaces => "Number, names and switching of workspaces",
-            Page::Users => "Local accounts on this computer",
-            Page::Accessibility => "Text size, contrast and motion",
-            Page::DefaultApps => "Programs used to open files and links",
-            Page::Network => "Wi-Fi, wired and VPN connections (NetworkManager)",
-            Page::Bluetooth => "Adapter, scanning and pairing (BlueZ)",
-            Page::Input => "Key repeat, scrolling and touchpad",
-            Page::Shortcuts => "Desktop shortcuts with Super, Ctrl or Alt",
-            Page::Displays => "Displays, resolution and color profiles",
-            Page::Sound => "Volume, devices and equalizer",
-            Page::Power => "Battery, power profiles and sleep",
-            Page::Printers => "Printers and print queues (CUPS)",
-            Page::System => "System and environment information",
-            Page::About => "About the Luna desktop",
+            Page::About => "About",
         }
     }
 
     pub fn icon(self) -> IconName {
         match self {
             Page::Appearance => IconName::Brightness,
+            Page::General => IconName::Settings,
+            Page::Storage => IconName::Archive,
             Page::Login => IconName::User,
-            Page::LockScreen => IconName::Star,
-            Page::Notifications => IconName::Info,
-            Page::Security => IconName::Microphone,
+            Page::LockScreen => IconName::Lock,
+            Page::Notifications => IconName::Bell,
+            Page::Security => IconName::Shield,
             Page::Language => IconName::Globe,
             Page::Workspaces => IconName::Grid,
             Page::Users => IconName::User,
@@ -190,6 +177,11 @@ pub enum Action {
     SetIconTheme(IconTheme),
     /// Zewnętrzny zestaw ikon freedesktop (`None` = tylko wektorowe).
     SetExternalIconSet(Option<String>),
+    /// Motyw kursora XCursor (`None` = motyw pakietu/systemowy).
+    SetCursorTheme(Option<String>),
+    /// Rozmiar kursora w pikselach logicznych.
+    SetCursorSize(u32),
+
     SetVolume(u8),
     ToggleMute,
     /// Wybiera domyślne wyjście audio (`wpctl set-default`).
@@ -210,6 +202,14 @@ pub enum Action {
     OpenAddAccount,
     /// Otwiera formularz zmiany hasła wskazanego konta.
     OpenPasswordChange(String),
+    /// Otwiera wybór pliku na zdjęcie profilowe.
+    OpenAvatarPicker,
+    /// Zapisuje kadr z otwartego edytora zdjęcia profilowego.
+    SaveAvatar,
+    /// Zamyka edytor zdjęcia profilowego bez zapisu.
+    CloseAvatarEditor,
+    /// Usuwa zdjęcie profilowe (powrót do inicjałów).
+    RemoveAvatar,
     // — Korektor (PipeWire + LADSPA) —
     ToggleEqualizer,
     SetEqPreset(Preset),
@@ -247,6 +247,8 @@ pub enum Action {
     },
     /// Usuwa zapisaną decyzję dla aplikacji.
     ClearSecurityPolicy(String),
+    /// Włącza/wyłącza systemowy monitor `luna-security` (wymaga hasła administratora).
+    SetSecurityEnabled(bool),
     SetWorkspaceCount(usize),
     EditWorkspaceName(usize),
     /// Włącza/wyłącza przełączanie przestrzeni przez dolne rogi ekranu.
@@ -272,6 +274,15 @@ pub enum Action {
     SetDesktopLabels(bool),
     /// Bok ikony pulpitu (48/64/80/96 px).
     SetDesktopIconSize(u32),
+    // — Panel —
+    /// Krawędź ekranu, do której przyklejony jest panel (góra/dół/lewa/prawa).
+    SetPanelPosition(libluna_core::PanelPosition),
+    /// Wygląd panelu (klasyczny Luna albo pływający, zaokrąglony pasek).
+    SetPanelLook(libluna_core::PanelLook),
+    /// Wygląd paska tytułu rysowanego przez kompozytor (SSD).
+    SetDecorationsPreference(DecorationsPreference),
+    /// Sposób pokazywania tray’a: same ikony albo ikona + nazwa.
+    SetTrayStyle(libluna_core::TrayStyle),
     /// Ustawia strefę systemową przez `pkexec timedatectl` (wymaga autoryzacji).
     ApplySystemTimezone,
     /// Włącza/wyłącza synchronizację czasu (NTP) w systemie.
@@ -309,6 +320,8 @@ pub enum Action {
     SetNightLight(u8),
     /// Układa monitory poziomo i zapisuje pozycje.
     AutoArrangeMonitors,
+    /// Przywraca domyślne ustawienia ekranów (natywny tryb, auto-układ, bez night lightu).
+    ResetDisplays,
     // — Wejście (klawiatura i mysz) —
     SetRepeatDelay(u32),
     SetRepeatRate(u32),
@@ -363,6 +376,16 @@ pub enum Action {
     ResetShortcuts,
     /// Klik w numer wersji na stronie „O Lunie” (easter egg).
     AboutVersionClick,
+    /// Przechodzi do wskazanej strony (skróty z podsumowania „Ogólne”).
+    GoToPage(Page),
+    /// Wraca do strony nadrzędnej (z podstrony otwartej linkiem).
+    Back,
+    /// Otwiera stronę z wyniku globalnego wyszukiwania (czyści frazę).
+    /// `info` = trafienie z technicznej grupy — otwórz też panel Info.
+    SearchResult {
+        page: Page,
+        info: bool,
+    },
 }
 
 /// Rodzaj wyszukiwanego wyboru.
@@ -376,10 +399,26 @@ pub enum PickerKind {
     Resolution,
     /// Odświeżanie dla wybranej rozdzielczości.
     Refresh,
+    /// Skala interfejsu monitora (100–200%).
+    Scale,
     /// Profil kolorów dla wybranego urządzenia colord (`SettingsApp::color_target`).
     ColorProfile,
     /// Domyślna aplikacja dla kategorii (`SettingsApp::default_app_target`).
     DefaultApp,
+    /// Styl wyglądu z katalogów `luna/themes` (`SettingsApp::styles`).
+    Style,
+    /// Czcionka interfejsu (`SettingsApp::font_families`).
+    Font,
+    /// Czcionka monospace (kod, terminal).
+    MonoFont,
+    /// Przeglądarka plików z fontami — instalacja z dysku.
+    FontFile,
+    /// Motyw kursora XCursor (`SettingsApp::cursor_themes`).
+    CursorTheme,
+    /// Rozmiar kursora (`libluna_core::cursor::CURSOR_SIZES`).
+    CursorSize,
+    /// Wygląd przycisków okna (domyślne / z motywu / kolorowe).
+    Decorations,
 }
 
 /// Do czego należy wybrany akcent.
@@ -458,6 +497,11 @@ pub enum Control {
     Wallpaper {
         path: PathBuf,
         selected: bool,
+    },
+    /// Okrągłe zdjęcie profilowe (albo inicjały, gdy nie ma pliku).
+    Avatar {
+        image: Option<Arc<ImageData>>,
+        initials: String,
     },
     Button {
         label: String,
@@ -569,10 +613,37 @@ fn row_buttons(
     )
 }
 
+/// Wiersz otwierający podstronę (chevron po prawej, klik w cały wiersz).
+fn subpage_row(title: impl Into<String>, target: Page) -> Row {
+    row(
+        title,
+        Control::Value("›".to_owned()),
+        Action::GoToPage(target),
+    )
+}
+
+/// Grupa linków do podstron (np. „Więcej ustawień”).
+fn subpages(title: impl Into<String>, pages: &[Page], i18n: &LunaI18n) -> Group {
+    group(
+        title,
+        pages
+            .iter()
+            .map(|page| subpage_row(i18n.tr(page.title_key()), *page))
+            .collect(),
+    )
+}
+
 /// Buduje grupy i wiersze dla aktywnej strony.
 pub fn groups(app: &SettingsApp) -> Vec<Group> {
-    match app.page {
+    groups_for(app, app.page)
+}
+
+/// Grupy i wiersze dla dowolnej strony (bez zmieniania `app.page`).
+pub fn groups_for(app: &SettingsApp, page: Page) -> Vec<Group> {
+    match page {
         Page::Appearance => appearance(app),
+        Page::General => general(app),
+        Page::Storage => storage(app),
         Page::Notifications => notifications(app),
         Page::Security => security(app),
         Page::Language => language(app),
@@ -590,7 +661,7 @@ pub fn groups(app: &SettingsApp) -> Vec<Group> {
         Page::Sound => sound(app),
         Page::Power => power(app),
         Page::Printers => printers(app),
-        Page::System => system(),
+        Page::System => system(app),
         Page::About => about(app),
     }
 }
@@ -608,8 +679,129 @@ pub fn info_groups(app: &SettingsApp) -> Vec<Group> {
     groups(app).into_iter().filter(|group| group.info).collect()
 }
 
+/// Pojedynczy wynik wyszukiwania ustawień (wiersz z dowolnej strony).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHit {
+    pub page: Page,
+    /// Nazwa grupy, w której znajduje się wiersz.
+    pub group: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    /// Grupa techniczna (widoczna w panelu Info, nie w treści).
+    pub info: bool,
+}
+
+/// Grupy wyświetlane w treści: strona albo wyniki wyszukiwania.
+pub fn display_groups(app: &SettingsApp) -> Vec<Group> {
+    if app.nav_query.text().trim().is_empty() {
+        content_groups(app)
+    } else if app.search_results.is_empty() {
+        // Zabezpieczenie: tekst ustawiony bez `rebuild_nav` (np. testy).
+        search_groups(app)
+    } else {
+        app.search_results.clone()
+    }
+}
+
+/// Wyszukuje frazę we wszystkich stronach, grupach i wierszach.
+pub fn search_hits(app: &SettingsApp, query: &str) -> Vec<SearchHit> {
+    let needle = fold(query.trim());
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let mut hits = Vec::new();
+    for page in Page::ALL {
+        let page_matches = fold(&app.tr(page.title_key())).contains(&needle);
+        for group in groups_for(app, page) {
+            let group_matches = fold(&group.title).contains(&needle);
+            for row in &group.rows {
+                let row_matches = fold(&row.title).contains(&needle)
+                    || row
+                        .subtitle
+                        .as_deref()
+                        .is_some_and(|subtitle| fold(subtitle).contains(&needle));
+                if page_matches || group_matches || row_matches {
+                    hits.push(SearchHit {
+                        page,
+                        group: group.title.clone(),
+                        title: row.title.clone(),
+                        subtitle: row.subtitle.clone(),
+                        info: group.info,
+                    });
+                }
+            }
+        }
+    }
+    hits
+}
+
+/// Buduje karty wyników dla bieżącej frazy (grupowane po stronie).
+pub fn search_groups(app: &SettingsApp) -> Vec<Group> {
+    let hits = search_hits(app, app.nav_query.text());
+    if hits.is_empty() {
+        return vec![group(
+            app.tr("No results"),
+            vec![info_row(
+                app.tr("No matching settings"),
+                app.tr("Try a different word"),
+            )],
+        )];
+    }
+    let mut groups = Vec::new();
+    for page in Page::ALL {
+        let mut rows = Vec::new();
+        for hit in hits.iter().filter(|hit| hit.page == page) {
+            let subtitle = match hit.subtitle.as_deref() {
+                Some(subtitle) if !subtitle.is_empty() => {
+                    format!("{} · {subtitle}", hit.group)
+                }
+                _ => hit.group.clone(),
+            };
+            rows.push(row_sub(
+                hit.title.clone(),
+                subtitle,
+                Control::Value("›".to_owned()),
+                Action::SearchResult {
+                    page,
+                    info: hit.info,
+                },
+            ));
+        }
+        if !rows.is_empty() {
+            groups.push(group(app.tr(page.title_key()), rows));
+        }
+    }
+    groups
+}
+
+/// Składa tekst do porównań: małe litery i bez polskich znaków diakrytycznych.
+fn fold(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .map(|ch| match ch {
+            'ą' => 'a',
+            'ć' => 'c',
+            'ę' => 'e',
+            'ł' => 'l',
+            'ń' => 'n',
+            'ó' => 'o',
+            'ś' => 's',
+            'ź' | 'ż' => 'z',
+            'ä' => 'a',
+            'ö' => 'o',
+            'ü' => 'u',
+            'ß' => 's',
+            other => other,
+        })
+        .collect()
+}
+
 fn appearance(app: &SettingsApp) -> Vec<Group> {
-    let mode = vec![tr("Light"), tr("Dark"), tr("Auto")];
+    let current_style = app
+        .style
+        .as_deref()
+        .and_then(|id| app.styles.iter().find(|style| style.id == id));
+    let mode = vec![app.tr("Light"), app.tr("Dark"), app.tr("Auto")];
     let mode_actions = vec![
         Action::SetPreference(ThemePreference::Light),
         Action::SetPreference(ThemePreference::Dark),
@@ -623,8 +815,8 @@ fn appearance(app: &SettingsApp) -> Vec<Group> {
 
     let mut theme_rows = vec![
         row_sub(
-            tr("Theme mode"),
-            tr("System colors are used when Auto is selected"),
+            app.tr("Theme mode"),
+            app.tr("System colors are used when Auto is selected"),
             Control::Segmented {
                 options: mode,
                 selected: mode_selected,
@@ -633,7 +825,7 @@ fn appearance(app: &SettingsApp) -> Vec<Group> {
             Action::None,
         ),
         row(
-            tr("Accent color"),
+            app.tr("Accent color"),
             Control::Accents {
                 selected: Accent::ALL
                     .iter()
@@ -644,32 +836,24 @@ fn appearance(app: &SettingsApp) -> Vec<Group> {
             Action::None,
         ),
     ];
-
     if !app.styles.is_empty() {
-        let mut options = vec![tr("Default")];
-        let mut actions = vec![Action::SetStyle(0)];
-        let mut selected = 0;
-        for (i, style) in app.styles.iter().enumerate() {
-            options.push(style.name.clone());
-            actions.push(Action::SetStyle(i + 1));
-            if app.style.as_deref() == Some(style.id.as_str()) {
-                selected = i + 1;
-            }
-        }
-        theme_rows.push(row(
-            tr("Style"),
-            Control::Segmented {
-                options,
-                selected,
-                actions,
-            },
-            Action::None,
+        // Style są plikami `.theme` z katalogów użytkownika/systemu, więc lista
+        // bywa długa — wygodniej wybrać ją pickerem niż segmentami.
+        let current = current_style
+            .map(|style| style.name.clone())
+            .unwrap_or_else(|| app.tr("Default"));
+        theme_rows.push(row_sub(
+            app.tr("Style"),
+            current_style
+                .and_then(|style| style.description.clone())
+                .unwrap_or_else(|| app.tr("Choose a visual style for the whole environment")),
+            Control::Select { value: current },
+            Action::OpenPicker(PickerKind::Style),
         ));
     }
-
     theme_rows.push(row_sub(
-        tr("Preview"),
-        tr("A live sample of the selected colors and icons"),
+        app.tr("Preview"),
+        app.tr("A live sample of the selected colors and icons"),
         Control::ThemePreview {
             accent: app.accent,
             icons: vec![
@@ -688,7 +872,7 @@ fn appearance(app: &SettingsApp) -> Vec<Group> {
         .iter()
         .position(|theme| *theme == app.icons.theme)
         .unwrap_or(0);
-    let options = vec![tr("Luna (pastel)"), tr("Monochrome")];
+    let options = vec![app.tr("Luna (pastel)"), app.tr("Monochrome")];
     let actions = IconTheme::ALL
         .iter()
         .map(|theme| Action::SetIconTheme(*theme))
@@ -703,12 +887,45 @@ fn appearance(app: &SettingsApp) -> Vec<Group> {
         IconName::Wifi,
         IconName::Moon,
     ];
-    let external = match &app.icons.external {
+    let effective_icon_set = app.icons.effective_external();
+    let external = match &effective_icon_set {
         Some(name) => libluna_core::icons::find_icon_set(name)
             .map(|set| libluna_core::icons::icon_set_display_name(&set))
             .unwrap_or_else(|| name.clone()),
-        None => tr("Vector icons (Luna)"),
+        None => app.tr("Vector icons (Luna)"),
     };
+    let theme_assets = current_style.map(|style| &style.assets);
+    let mut supplied_assets = Vec::new();
+    if let Some(assets) = theme_assets {
+        if assets.icon_theme.is_some() {
+            supplied_assets.push(app.tr("icons"));
+        }
+        if assets.cursor_theme.is_some() {
+            supplied_assets.push(app.tr("cursor"));
+        }
+        if assets.font_regular.is_some() {
+            supplied_assets.push(app.tr("interface font"));
+        }
+        if assets.font_mono.is_some() {
+            supplied_assets.push(app.tr("monospace font"));
+        }
+    }
+    let asset_summary = if supplied_assets.is_empty() {
+        app.tr("Uses your separately selected icons and fonts; no bundled cursor")
+    } else {
+        format!(
+            "{}: {}",
+            app.tr("Provided by this theme"),
+            supplied_assets.join(", ")
+        )
+    };
+    theme_rows.push(row_sub(
+        app.tr("Theme components"),
+        asset_summary,
+        Control::None,
+        Action::None,
+    ));
+
     let dirs = libluna_core::icons::icon_search_dirs()
         .iter()
         .map(|path| path.display().to_string())
@@ -717,13 +934,13 @@ fn appearance(app: &SettingsApp) -> Vec<Group> {
 
     let current_wallpaper = libluna_render::wallpaper::configured_path();
     let mut wallpaper_rows = vec![row_sub(
-        tr("Desktop wallpaper"),
+        app.tr("Desktop wallpaper"),
         current_wallpaper
             .as_ref()
             .map(|path| path.display().to_string())
-            .unwrap_or_else(|| tr("Built-in graphic")),
+            .unwrap_or_else(|| app.tr("Built-in graphic")),
         Control::Button {
-            label: tr("Browse…"),
+            label: app.tr("Browse…"),
             suggested: false,
         },
         Action::OpenDesktopWallpaperPicker,
@@ -743,9 +960,9 @@ fn appearance(app: &SettingsApp) -> Vec<Group> {
     }
     if current_wallpaper.is_some() {
         wallpaper_rows.push(row(
-            tr("Built-in wallpaper"),
+            app.tr("Built-in wallpaper"),
             Control::Button {
-                label: tr("Restore"),
+                label: app.tr("Restore"),
                 suggested: false,
             },
             Action::ClearDesktopWallpaper,
@@ -762,31 +979,31 @@ fn appearance(app: &SettingsApp) -> Vec<Group> {
             label,
             folder.display().to_string(),
             Control::Button {
-                label: tr("Remove"),
+                label: app.tr("Remove"),
                 suggested: false,
             },
             Action::RemoveDesktopFolder(index),
         ));
     }
     desktop_rows.push(row_sub(
-        tr("Desktop folders"),
-        tr("Folders whose contents are shown on the desktop"),
+        app.tr("Desktop folders"),
+        app.tr("Folders whose contents are shown on the desktop"),
         Control::Button {
-            label: tr("Add folder…"),
+            label: app.tr("Add folder…"),
             suggested: false,
         },
         Action::AddDesktopFolder,
     ));
     desktop_rows.push(row_sub(
-        tr("Show icon labels"),
-        tr("File names under the icons"),
+        app.tr("Show icon labels"),
+        app.tr("File names under the icons"),
         Control::Switch(app.desktop.labels),
         Action::SetDesktopLabels(!app.desktop.labels),
     ));
     let sizes = [48u32, 64, 80, 96];
     desktop_rows.push(row_sub(
-        tr("Desktop icon size"),
-        tr("Size of files, folders and shortcuts"),
+        app.tr("Desktop icon size"),
+        app.tr("Size of files, folders and shortcuts"),
         Control::Segmented {
             options: sizes.iter().map(|size| format!("{size} px")).collect(),
             selected: sizes
@@ -801,16 +1018,164 @@ fn appearance(app: &SettingsApp) -> Vec<Group> {
         Action::None,
     ));
 
+    let panel_rows = vec![
+        row_sub(
+            app.tr("Position"),
+            app.tr("Where the panel sits on the screen"),
+            Control::Segmented {
+                options: vec![
+                    app.tr("Top"),
+                    app.tr("Bottom"),
+                    app.tr("Left"),
+                    app.tr("Right"),
+                ],
+                selected: PanelPosition::ALL
+                    .iter()
+                    .position(|position| *position == app.panel.position)
+                    .unwrap_or(0),
+                actions: PanelPosition::ALL
+                    .iter()
+                    .map(|position| Action::SetPanelPosition(*position))
+                    .collect(),
+            },
+            Action::None,
+        ),
+        row_sub(
+            app.tr("Panel look"),
+            app.tr("A full-width bar or a floating rounded bar"),
+            Control::Segmented {
+                options: vec![app.tr("Luna"), app.tr("Floating")],
+                selected: match app.panel.look {
+                    PanelLook::Luna => 0,
+                    PanelLook::Floating => 1,
+                },
+                actions: vec![
+                    Action::SetPanelLook(PanelLook::Luna),
+                    Action::SetPanelLook(PanelLook::Floating),
+                ],
+            },
+            Action::None,
+        ),
+        row_sub(
+            app.tr("Tray"),
+            app.tr("Show only icons or icon with the application name"),
+            Control::Segmented {
+                options: vec![app.tr("Icons"), app.tr("Icon and name")],
+                selected: match app.panel.tray {
+                    TrayStyle::Icons => 0,
+                    TrayStyle::IconsAndLabels => 1,
+                },
+                actions: vec![
+                    Action::SetTrayStyle(TrayStyle::Icons),
+                    Action::SetTrayStyle(TrayStyle::IconsAndLabels),
+                ],
+            },
+            Action::None,
+        ),
+    ];
+
+    let font_name = if app.font_name.is_empty() {
+        app.tr("System default")
+    } else {
+        app.font_name.clone()
+    };
+    let mono_name = if app.mono_font_name.is_empty() {
+        app.tr("System default")
+    } else {
+        app.mono_font_name.clone()
+    };
+    let font_rows = vec![
+        row_sub(
+            app.tr("Interface font"),
+            app.tr("Used by the panel, windows and applications"),
+            Control::Select { value: font_name },
+            Action::OpenPicker(PickerKind::Font),
+        ),
+        row_sub(
+            app.tr("Monospace font"),
+            app.tr("Used by the code editor, terminal and logs"),
+            Control::Select { value: mono_name },
+            Action::OpenPicker(PickerKind::MonoFont),
+        ),
+        row_sub(
+            app.tr("Install from disk"),
+            app.tr("Add a .ttf or .otf file and use it right away"),
+            Control::Button {
+                label: app.tr("Browse…"),
+                suggested: false,
+            },
+            Action::OpenPicker(PickerKind::FontFile),
+        ),
+    ];
+
+    let cursor_assets = current_style.and_then(|style| style.assets.cursor_theme.as_ref());
+    let cursor_theme_value = match (&app.cursor.theme, cursor_assets) {
+        (Some(name), _) => libluna_core::cursor::find_cursor_theme(name)
+            .and_then(|theme| theme.title)
+            .unwrap_or_else(|| name.clone()),
+        (None, Some(_)) => format!("{} ({})", app.tr("Theme default"), app.tr("from theme")),
+        (None, None) => app.tr("System default"),
+    };
+    let cursor_size = app.cursor.size.unwrap_or(24);
+    let cursor_sizes = [16u32, 20, 24, 32, 40, 48];
+    let cursor_rows = vec![
+        row_sub(
+            app.tr("Cursor theme"),
+            app.tr("XCursor theme used by the session and applications"),
+            Control::Select {
+                value: cursor_theme_value,
+            },
+            Action::OpenPicker(PickerKind::CursorTheme),
+        ),
+        row_sub(
+            app.tr("Cursor size"),
+            app.tr("Size in logical pixels"),
+            Control::Segmented {
+                options: cursor_sizes
+                    .iter()
+                    .map(|size| format!("{size} px"))
+                    .collect(),
+                selected: cursor_sizes
+                    .iter()
+                    .position(|size| *size == cursor_size)
+                    .unwrap_or(2),
+                actions: cursor_sizes
+                    .iter()
+                    .map(|size| Action::SetCursorSize(*size))
+                    .collect(),
+            },
+            Action::None,
+        ),
+    ];
+
+    let decorations_label = match app.window_settings.decorations {
+        DecorationsPreference::Default => app.tr("Default decorations"),
+        DecorationsPreference::Theme => app.tr("Theme decorations"),
+        DecorationsPreference::Colorful => app.tr("Colored buttons"),
+    };
+    let windows_rows = vec![row_sub(
+        app.tr("Window decorations"),
+        app.tr("Defaults, the active theme, or forced colored buttons"),
+        Control::Select {
+            value: decorations_label,
+        },
+        Action::OpenPicker(PickerKind::Decorations),
+    )];
+
     vec![
-        group(tr("Theme"), theme_rows),
-        group(tr("Wallpaper"), wallpaper_rows),
-        group(tr("Desktop"), desktop_rows),
+        group(app.tr("Theme"), theme_rows),
+        group(app.tr("Fonts"), font_rows),
+        group(app.tr("Cursor"), cursor_rows),
+        group(app.tr("Wallpaper"), wallpaper_rows),
+        group(app.tr("Desktop"), desktop_rows),
+        group(app.tr("Panel"), panel_rows),
+        group(app.tr("Windows"), windows_rows),
         group(
-            tr("Icons"),
+            app.tr("Icons"),
             vec![
                 row_sub(
-                    tr("Icon style"),
-                    tr("Pastel illustrations or monochrome icons"),
+                    app.tr("Icon style"),
+                    app.tr("Pastel illustrations or monochrome icons"),
                     Control::Segmented {
                         options,
                         selected,
@@ -819,24 +1184,231 @@ fn appearance(app: &SettingsApp) -> Vec<Group> {
                     Action::None,
                 ),
                 row_sub(
-                    tr("External icon set"),
-                    tr("Global for the whole environment; installed in the icon directories below"),
+                    app.tr("External icon set"),
+                    app.tr("Global for the whole environment; installed in the icon directories below"),
                     Control::Select { value: external },
                     Action::OpenPicker(PickerKind::IconSet),
                 ),
-                row(tr("Preview"), Control::IconStrip(preview), Action::None),
+                row(app.tr("Preview"), Control::IconStrip(preview), Action::None),
+            ],
+        ),
+        subpages(
+            app.tr("More settings"),
+            &[Page::Login, Page::LockScreen, Page::Workspaces],
+            &app.i18n().borrow(),
+        ),
+        info_group(
+            app.tr("Information"),
+            vec![
+                info_row(
+                    app.tr("Icons are vector-based"),
+                    app.tr("The style changes colors; an external set replaces application and place icons"),
+                ),
+                value_row(app.tr("Installed icon sets"), app.icon_sets.len().to_string()),
+                info_row(app.tr("Icon directories"), dirs),
+            ],
+        ),
+    ]
+}
+
+/// Zużycie dysku i pamięci RAM (odczytywane poza pętlą klatki).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StorageInfo {
+    pub total: u64,
+    pub used: u64,
+    pub avail: u64,
+    pub ram_total: u64,
+    pub ram_available: u64,
+}
+
+/// Odczytuje zajętość dysku `/` (`df`) oraz pamięci RAM (`/proc/meminfo`).
+pub fn storage_usage() -> Option<StorageInfo> {
+    let (total, used, avail) = disk_usage("/")?;
+    let (ram_total, ram_available) = memory_usage().unwrap_or((0, 0));
+    Some(StorageInfo {
+        total,
+        used,
+        avail,
+        ram_total,
+        ram_available,
+    })
+}
+
+fn disk_usage(path: &str) -> Option<(u64, u64, u64)> {
+    let output = std::process::Command::new("df")
+        .args(["-B1", "--output=size,used,avail"])
+        .arg(path)
+        .env("LC_ALL", "C")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    let line = text.lines().nth(1)?;
+    let mut fields = line.split_whitespace();
+    let total = fields.next()?.parse().ok()?;
+    let used = fields.next()?.parse().ok()?;
+    let avail = fields.next()?.parse().ok()?;
+    Some((total, used, avail))
+}
+
+fn memory_usage() -> Option<(u64, u64)> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let mut total = 0u64;
+    let mut available = 0u64;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            total = rest.split_whitespace().next()?.parse::<u64>().ok()? * 1024;
+        } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            available = rest.split_whitespace().next()?.parse::<u64>().ok()? * 1024;
+        }
+    }
+    (total > 0).then_some((total, available))
+}
+
+/// Formatuje bajty w jednostkach dziesiętnych (KB, MB, GB, TB).
+fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1000.0 && unit + 1 < UNITS.len() {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+/// Strona „Ogólne”: konto, język i czas, sesja oraz skróty do podstron.
+fn general(app: &SettingsApp) -> Vec<Group> {
+    let language_name = app
+        .languages
+        .iter()
+        .find(|(code, _)| *code == app.language)
+        .map(|(code, name)| format!("{name} ({code})"))
+        .unwrap_or_else(|| app.language.clone());
+    let locale = app.region.effective_locale();
+    let timezone = app.region.effective_timezone();
+
+    vec![
+        group(
+            app.tr("Account"),
+            vec![
+                value_row(app.tr("User"), app.user.clone()),
+                value_row(app.tr("Hostname"), hostname(&app.i18n().borrow())),
+                value_row(app.tr("Operating system"), os_pretty_name()),
+            ],
+        ),
+        group(
+            app.tr("Language and time"),
+            vec![
+                row_sub(
+                    app.tr("Interface language"),
+                    app.tr("Applies immediately to all Luna apps"),
+                    Control::Select {
+                        value: language_name,
+                    },
+                    Action::OpenPicker(PickerKind::Language),
+                ),
+                row_sub(
+                    app.tr("Region and formats"),
+                    app.tr("Date, time and number formats"),
+                    Control::Select { value: locale },
+                    Action::OpenPicker(PickerKind::Locale),
+                ),
+                row_sub(
+                    app.tr("Time zone"),
+                    app.tr("Used by the Luna clock (per session)"),
+                    Control::Select { value: timezone },
+                    Action::OpenPicker(PickerKind::Timezone),
+                ),
+                row_sub(
+                    app.tr("Automatic time"),
+                    app.tr("Synchronize the clock over the network (NTP)"),
+                    Control::Switch(app.ntp.unwrap_or(false)),
+                    Action::ToggleNtp,
+                ),
+            ],
+        ),
+        group(
+            app.tr("Session"),
+            vec![idle_row(
+                app.tr("Lock after inactivity"),
+                app.tr("The lock screen appears when there is no keyboard or mouse input"),
+                app.idle.lock_secs,
+                Action::SetIdleLock,
+            )],
+        ),
+        subpages(
+            app.tr("More settings"),
+            &[
+                Page::Users,
+                Page::Language,
+                Page::DefaultApps,
+                Page::Accessibility,
+                Page::Security,
+            ],
+            &app.i18n().borrow(),
+        ),
+    ]
+}
+
+/// Strona „Pamięć”: zajętość dysku i pamięci RAM.
+fn storage(app: &SettingsApp) -> Vec<Group> {
+    let Some(info) = app.storage else {
+        return vec![group(
+            app.tr("Storage"),
+            vec![info_row(
+                app.tr("Storage information unavailable"),
+                app.tr("Could not read disk usage"),
+            )],
+        )];
+    };
+    let percent = |part: u64, whole: u64| {
+        if whole == 0 {
+            "—".to_owned()
+        } else {
+            format!("{:.0} %", part as f64 / whole as f64 * 100.0)
+        }
+    };
+
+    vec![
+        group(
+            app.tr("Disk"),
+            vec![
+                value_row(app.tr("Total"), format_bytes(info.total)),
+                value_row(
+                    app.tr("Used"),
+                    format!(
+                        "{} ({})",
+                        format_bytes(info.used),
+                        percent(info.used, info.total)
+                    ),
+                ),
+                value_row(app.tr("Available"), format_bytes(info.avail)),
+            ],
+        ),
+        group(
+            app.tr("RAM"),
+            vec![
+                value_row(app.tr("Total"), format_bytes(info.ram_total)),
+                value_row(
+                    app.tr("Available"),
+                    format!(
+                        "{} ({})",
+                        format_bytes(info.ram_available),
+                        percent(info.ram_available, info.ram_total)
+                    ),
+                ),
             ],
         ),
         info_group(
-            tr("Information"),
-            vec![
-                info_row(
-                    tr("Icons are vector-based"),
-                    tr("The style changes colors; an external set replaces application and place icons"),
-                ),
-                value_row(tr("Installed icon sets"), app.icon_sets.len().to_string()),
-                info_row(tr("Icon directories"), dirs),
-            ],
+            app.tr("Information"),
+            vec![info_row(app.tr("Sources"), "/proc/meminfo · df")],
         ),
     ]
 }
@@ -859,13 +1431,13 @@ fn notifications(app: &SettingsApp) -> Vec<Group> {
 
     vec![
         group(
-            tr("Notifications"),
+            app.tr("Notifications"),
             vec![
                 row_sub(
-                    tr("Notification position"),
+                    app.tr("Notification position"),
                     format!(
                         "{}  ↖ ↗ ↙ ↘",
-                        tr("Corner of the screen where toasts appear")
+                        app.tr("Corner of the screen where toasts appear")
                     ),
                     Control::Segmented {
                         options: placements,
@@ -875,48 +1447,48 @@ fn notifications(app: &SettingsApp) -> Vec<Group> {
                     Action::None,
                 ),
                 row_sub(
-                    tr("Do Not Disturb"),
-                    tr("Hide toasts, keep them in the notification center"),
+                    app.tr("Do Not Disturb"),
+                    app.tr("Hide toasts, keep them in the notification center"),
                     Control::Switch(app.dnd),
                     Action::ToggleDnd,
                 ),
                 info_row(
-                    tr("History"),
-                    tr("Click the clock on the panel to open the notification center"),
+                    app.tr("History"),
+                    app.tr("Click the clock on the panel to open the notification center"),
                 ),
                 row_sub(
-                    tr("Test notification"),
-                    tr("Sends a sample notification through the running daemon"),
+                    app.tr("Test notification"),
+                    app.tr("Sends a sample notification through the running daemon"),
                     Control::Button {
-                        label: tr("Send test"),
+                        label: app.tr("Send test"),
                         suggested: false,
                     },
                     Action::TestNotification,
                 ),
                 value_row(
-                    tr("Notification daemon"),
+                    app.tr("Notification daemon"),
                     if app.notification_daemon.is_empty() {
-                        tr("Checking…")
+                        app.tr("Checking…")
                     } else {
                         app.notification_daemon.clone()
                     },
                 ),
                 info_row(
-                    tr("Supported features"),
-                    tr("Actions, replaces_id, CloseNotification, markup, icons, persistent notifications"),
+                    app.tr("Supported features"),
+                    app.tr("Actions, replaces_id, CloseNotification, markup, icons, persistent notifications"),
                 ),
             ],
         ),
         info_group(
-            tr("Information"),
+            app.tr("Information"),
             vec![
                 info_row(
-                    tr("Provided by luna-shell over D-Bus"),
+                    app.tr("Provided by luna-shell over D-Bus"),
                     "org.freedesktop.Notifications",
                 ),
                 info_row(
-                    tr("Status is checked live"),
-                    tr("If no daemon owns the name, restart luna-shell — it retries every 5 seconds"),
+                    app.tr("Status is checked live"),
+                    app.tr("If no daemon owns the name, restart luna-shell — it retries every 5 seconds"),
                 ),
             ],
         ),
@@ -925,13 +1497,13 @@ fn notifications(app: &SettingsApp) -> Vec<Group> {
 
 fn security(app: &SettingsApp) -> Vec<Group> {
     let status_label = |status: luna::security::Status| match status {
-        luna::security::Status::Allowed => tr("Allowed"),
-        luna::security::Status::Ask => tr("Asking"),
-        luna::security::Status::Denied => tr("Blocked"),
+        luna::security::Status::Allowed => app.tr("Allowed"),
+        luna::security::Status::Ask => app.tr("Asking"),
+        luna::security::Status::Denied => app.tr("Blocked"),
     };
     let caps = |caps: &std::collections::BTreeSet<luna::security::Capability>| {
         caps.iter()
-            .map(|cap| tr(cap.label()))
+            .map(|cap| app.tr(cap.label()))
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -952,14 +1524,14 @@ fn security(app: &SettingsApp) -> Vec<Group> {
     }
     if active.is_empty() {
         active.push(info_row(
-            tr("No active permissions"),
-            tr("Nothing is using the microphone, camera or network right now"),
+            app.tr("No active permissions"),
+            app.tr("Nothing is using the microphone, camera or network right now"),
         ));
     }
     active.push(row(
-        tr("Refresh"),
+        app.tr("Refresh"),
         Control::Button {
-            label: tr("Refresh"),
+            label: app.tr("Refresh"),
             suggested: false,
         },
         Action::RefreshSecurity,
@@ -967,7 +1539,7 @@ fn security(app: &SettingsApp) -> Vec<Group> {
 
     let mut pending = Vec::new();
     for prompt in &app.security.prompts {
-        let mut subtitle = tr(prompt.capability.label());
+        let mut subtitle = app.tr(prompt.capability.label());
         if let Some(remote) = &prompt.remote {
             subtitle.push_str(" · ");
             subtitle.push_str(remote);
@@ -976,7 +1548,7 @@ fn security(app: &SettingsApp) -> Vec<Group> {
             prompt.name.clone(),
             subtitle,
             Control::Buttons {
-                labels: vec![tr("Allow").to_owned(), tr("Block").to_owned()],
+                labels: vec![app.tr("Allow").to_owned(), app.tr("Block").to_owned()],
                 actions: vec![
                     Action::SecurityDecision {
                         id: prompt.id.clone(),
@@ -994,19 +1566,23 @@ fn security(app: &SettingsApp) -> Vec<Group> {
     }
     if pending.is_empty() {
         pending.push(info_row(
-            tr("No pending requests"),
-            tr("No application is waiting for a decision"),
+            app.tr("No pending requests"),
+            app.tr("No application is waiting for a decision"),
         ));
     }
 
     let mut decisions = Vec::new();
     for (allow, app_name, capabilities) in app.security_policy.entries() {
-        let decision = if allow { tr("Allowed") } else { tr("Blocked") };
+        let decision = if allow {
+            app.tr("Allowed")
+        } else {
+            app.tr("Blocked")
+        };
         decisions.push(row_sub(
             app_name.clone(),
             format!("{decision}: {}", caps(&capabilities)),
             Control::Button {
-                label: tr("Remove"),
+                label: app.tr("Remove"),
                 suggested: false,
             },
             Action::ClearSecurityPolicy(app_name),
@@ -1014,8 +1590,8 @@ fn security(app: &SettingsApp) -> Vec<Group> {
     }
     if decisions.is_empty() {
         decisions.push(info_row(
-            tr("No saved decisions"),
-            tr("The microphone, camera and network are decided per application"),
+            app.tr("No saved decisions"),
+            app.tr("The microphone, camera and network are decided per application"),
         ));
     }
 
@@ -1024,33 +1600,45 @@ fn security(app: &SettingsApp) -> Vec<Group> {
         log_rows.push(row(line.clone(), Control::None, Action::None));
     }
     if log_rows.is_empty() {
-        log_rows.push(info_row(tr("No entries"), tr("The security log is empty")));
+        log_rows.push(info_row(
+            app.tr("No entries"),
+            app.tr("The security log is empty"),
+        ));
     }
 
     vec![
-        group(tr("Active permissions"), active),
-        group(tr("Pending requests"), pending),
-        group(tr("Saved decisions"), decisions),
-        group(tr("Activity log"), log_rows),
+        group(
+            app.tr("System protection"),
+            vec![row_sub(
+                app.tr("Privacy monitor"),
+                app.tr("Monitor and enforce app access to microphone, camera and network"),
+                Control::Switch(app.security_enabled),
+                Action::SetSecurityEnabled(!app.security_enabled),
+            )],
+        ),
+        group(app.tr("Active permissions"), active),
+        group(app.tr("Pending requests"), pending),
+        group(app.tr("Saved decisions"), decisions),
+        group(app.tr("Activity log"), log_rows),
         info_group(
-            tr("Information"),
+            app.tr("Information"),
             vec![
                 info_row(
-                    tr("Panel indicator"),
-                    tr("Icons next to the clock show active microphone, camera and network; click them for details"),
+                    app.tr("Panel indicator"),
+                    app.tr("Icons next to the clock show active microphone, camera and network; click them for details"),
                 ),
                 info_row(
-                    tr("Command line"),
-                    tr("luna-security status, log, allow and deny manage the same data"),
+                    app.tr("Command line"),
+                    app.tr("luna-security status, log, allow and deny manage the same data"),
                 ),
                 value_row(
-                    tr("Decision file"),
+                    app.tr("Decision file"),
                     luna::security::Policy::path()
                         .map(|path| path.display().to_string())
                         .unwrap_or_default(),
                 ),
                 value_row(
-                    tr("Log file"),
+                    app.tr("Log file"),
                     luna::security::log_path()
                         .map(|path| path.display().to_string())
                         .unwrap_or_default(),
@@ -1072,52 +1660,52 @@ fn language(app: &SettingsApp) -> Vec<Group> {
     let locale_value = if app.region.locale.is_some() {
         locale
     } else {
-        format!("{}: {locale}", tr("System"))
+        format!("{}: {locale}", app.tr("System"))
     };
     let timezone = app.region.effective_timezone();
     let timezone_value = if app.region.timezone.is_some() {
         timezone.clone()
     } else {
-        format!("{}: {timezone}", tr("System"))
+        format!("{}: {timezone}", app.tr("System"))
     };
 
     vec![
         group(
-            tr("Language and Region"),
+            app.tr("Language and Region"),
             vec![
                 row_sub(
-                    tr("Interface language"),
-                    tr("Applies immediately to all Luna apps"),
+                    app.tr("Interface language"),
+                    app.tr("Applies immediately to all Luna apps"),
                     Control::Select {
                         value: language_name,
                     },
                     Action::OpenPicker(PickerKind::Language),
                 ),
                 row_sub(
-                    tr("Region and formats"),
-                    tr("Date, time and number formats"),
+                    app.tr("Region and formats"),
+                    app.tr("Date, time and number formats"),
                     Control::Select { value: locale_value },
                     Action::OpenPicker(PickerKind::Locale),
                 ),
                 row_sub(
-                    tr("Time zone"),
-                    tr("Used by the Luna clock (per session)"),
+                    app.tr("Time zone"),
+                    app.tr("Used by the Luna clock (per session)"),
                     Control::Select {
                         value: timezone_value,
                     },
                     Action::OpenPicker(PickerKind::Timezone),
                 ),
                 row_sub(
-                    tr("Automatic time"),
-                    tr("Synchronize the clock over the network (NTP)"),
+                    app.tr("Automatic time"),
+                    app.tr("Synchronize the clock over the network (NTP)"),
                     Control::Switch(app.ntp.unwrap_or(false)),
                     Action::ToggleNtp,
                 ),
                 row_sub(
-                    tr("Apply time zone to the system"),
-                    tr("Requires administrator approval (polkit)"),
+                    app.tr("Apply time zone to the system"),
+                    app.tr("Requires administrator approval (polkit)"),
                     Control::Button {
-                        label: tr("Apply"),
+                        label: app.tr("Apply"),
                         suggested: false,
                     },
                     Action::ApplySystemTimezone,
@@ -1125,27 +1713,27 @@ fn language(app: &SettingsApp) -> Vec<Group> {
             ],
         ),
         info_group(
-            tr("Configuration"),
+            app.tr("Configuration"),
             vec![
                 value_row(
-                    tr("Saved to ~/.config/luna/locale.conf"),
+                    app.tr("Saved to ~/.config/luna/locale.conf"),
                     libluna_i18n::locale_config_path()
                         .map(|p| p.display().to_string())
                         .unwrap_or_else(|| "—".to_owned()),
                 ),
                 value_row(
-                    tr("Region configuration"),
+                    app.tr("Region configuration"),
                     libluna_core::RegionSettings::config_path()
                         .map(|p| p.display().to_string())
                         .unwrap_or_else(|| "—".to_owned()),
                 ),
                 info_row(
-                    tr("Lists are detected from the system"),
-                    tr("Interface language uses Luna catalogs; locale and time zone come from the OS"),
+                    app.tr("Lists are detected from the system"),
+                    app.tr("Interface language uses Luna catalogs; locale and time zone come from the OS"),
                 ),
                 info_row(
-                    tr("Other applications"),
-                    tr("Luna apps switch immediately; other programs pick up the language after restart"),
+                    app.tr("Other applications"),
+                    app.tr("Luna apps switch immediately; other programs pick up the language after restart"),
                 ),
             ],
         ),
@@ -1153,7 +1741,7 @@ fn language(app: &SettingsApp) -> Vec<Group> {
 }
 
 fn lock_screen(app: &SettingsApp) -> Vec<Group> {
-    let mode = vec![tr("Light"), tr("Dark"), tr("Auto")];
+    let mode = vec![app.tr("Light"), app.tr("Dark"), app.tr("Auto")];
     let mode_actions = vec![
         Action::SetLockTheme(ThemePreference::Light),
         Action::SetLockTheme(ThemePreference::Dark),
@@ -1172,11 +1760,11 @@ fn lock_screen(app: &SettingsApp) -> Vec<Group> {
 
     vec![
         group(
-            tr("Appearance"),
+            app.tr("Appearance"),
             vec![
                 row_sub(
-                    tr("Theme mode"),
-                    tr("Colors of the lock screen card and background"),
+                    app.tr("Theme mode"),
+                    app.tr("Colors of the lock screen card and background"),
                     Control::Segmented {
                         options: mode,
                         selected: mode_selected,
@@ -1185,7 +1773,7 @@ fn lock_screen(app: &SettingsApp) -> Vec<Group> {
                     Action::None,
                 ),
                 row(
-                    tr("Accent color"),
+                    app.tr("Accent color"),
                     Control::Accents {
                         selected: accent_selected,
                         target: AccentTarget::Lock,
@@ -1193,50 +1781,50 @@ fn lock_screen(app: &SettingsApp) -> Vec<Group> {
                     Action::None,
                 ),
                 row(
-                    tr("Show clock"),
+                    app.tr("Show clock"),
                     Control::Switch(app.lock.show_clock),
                     Action::ToggleLockClock,
                 ),
             ],
         ),
         group(
-            tr("Background"),
+            app.tr("Background"),
             vec![
                 row_sub(
-                    tr("Desktop wallpaper"),
-                    tr("The same wallpaper as the desktop, dimmed"),
+                    app.tr("Desktop wallpaper"),
+                    app.tr("The same wallpaper as the desktop, dimmed"),
                     Control::Check(app.lock.wallpaper == LockWallpaper::Desktop),
                     Action::SetLockWallpaper(LockWallpaper::Desktop),
                 ),
                 row_sub(
-                    tr("Solid color"),
-                    tr("No image — a quiet, dark background"),
+                    app.tr("Solid color"),
+                    app.tr("No image — a quiet, dark background"),
                     Control::Check(app.lock.wallpaper == LockWallpaper::None),
                     Action::SetLockWallpaper(LockWallpaper::None),
                 ),
             ],
         ),
         group(
-            tr("Automatic lock"),
+            app.tr("Automatic lock"),
             vec![idle_row(
-                tr("Lock after inactivity"),
-                tr("The lock screen appears when there is no keyboard or mouse input"),
+                app.tr("Lock after inactivity"),
+                app.tr("The lock screen appears when there is no keyboard or mouse input"),
                 app.idle.lock_secs,
                 Action::SetIdleLock,
             )],
         ),
         info_group(
-            tr("Configuration"),
+            app.tr("Configuration"),
             vec![
                 value_row(
-                    tr("Lock screen configuration"),
+                    app.tr("Lock screen configuration"),
                     libluna_core::LockSettings::config_path()
                         .map(|p| p.display().to_string())
                         .unwrap_or_else(|| "—".to_owned()),
                 ),
                 info_row(
-                    tr("No administrator approval required"),
-                    tr("The lock screen runs in your session and uses your user settings"),
+                    app.tr("No administrator approval required"),
+                    app.tr("The lock screen runs in your session and uses your user settings"),
                 ),
             ],
         ),
@@ -1259,7 +1847,7 @@ fn workspaces(app: &SettingsApp) -> Vec<Group> {
     let mut name_rows = Vec::new();
     for index in 0..app.workspace_layout.count() {
         name_rows.push(row(
-            tr_args("Workspace {n}", &[("n", &(index + 1).to_string())]),
+            app.tr_args("Workspace {n}", &[("n", &(index + 1).to_string())]),
             Control::Value(app.workspace_layout.name(index)),
             Action::EditWorkspaceName(index),
         ));
@@ -1267,11 +1855,11 @@ fn workspaces(app: &SettingsApp) -> Vec<Group> {
 
     vec![
         group(
-            tr("Workspaces"),
+            app.tr("Workspaces"),
             vec![
                 row_sub(
-                    tr("Number of workspaces"),
-                    tr("The panel and Super+Tab update immediately"),
+                    app.tr("Number of workspaces"),
+                    app.tr("The panel and Super+Tab update immediately"),
                     Control::Segmented {
                         options,
                         selected,
@@ -1280,32 +1868,32 @@ fn workspaces(app: &SettingsApp) -> Vec<Group> {
                     Action::None,
                 ),
                 row_sub(
-                    tr("Switch at screen corners"),
-                    tr("Bottom corners change the current workspace"),
+                    app.tr("Switch at screen corners"),
+                    app.tr("Bottom corners change the current workspace"),
                     Control::Switch(app.workspace_layout.corner_switch()),
                     Action::ToggleWorkspaceCorner,
                 ),
                 row_sub(
-                    tr("Overview at the top-left corner"),
-                    tr("Shows the same view as Super+Tab"),
+                    app.tr("Overview at the top-left corner"),
+                    app.tr("Shows the same view as Super+Tab"),
                     Control::Switch(app.workspace_layout.overview_corner()),
                     Action::ToggleOverviewCorner,
                 ),
             ],
         ),
-        group(tr("Names"), name_rows),
+        group(app.tr("Names"), name_rows),
         info_group(
-            tr("Information"),
+            app.tr("Information"),
             vec![info_row(
-                tr("Names and count update immediately"),
-                tr("Click a workspace to rename it; the panel refreshes through luna-control"),
+                app.tr("Names and count update immediately"),
+                app.tr("Click a workspace to rename it; the panel refreshes through luna-control"),
             )],
         ),
     ]
 }
 
 fn login(app: &SettingsApp) -> Vec<Group> {
-    let mode = vec![tr("Light"), tr("Dark"), tr("Auto")];
+    let mode = vec![app.tr("Light"), app.tr("Dark"), app.tr("Auto")];
     let mode_actions = vec![
         Action::SetGreeterTheme(ThemePreference::Light),
         Action::SetGreeterTheme(ThemePreference::Dark),
@@ -1324,8 +1912,8 @@ fn login(app: &SettingsApp) -> Vec<Group> {
 
     let appearance = vec![
         row_sub(
-            tr("Theme mode"),
-            tr("Colors of the sign-in screen"),
+            app.tr("Theme mode"),
+            app.tr("Colors of the sign-in screen"),
             Control::Segmented {
                 options: mode,
                 selected: mode_selected,
@@ -1334,7 +1922,7 @@ fn login(app: &SettingsApp) -> Vec<Group> {
             Action::None,
         ),
         row(
-            tr("Accent color"),
+            app.tr("Accent color"),
             Control::Accents {
                 selected: accent_selected,
                 target: AccentTarget::Greeter,
@@ -1342,7 +1930,7 @@ fn login(app: &SettingsApp) -> Vec<Group> {
             Action::None,
         ),
         row(
-            tr("Show clock"),
+            app.tr("Show clock"),
             Control::Switch(app.greeter.show_clock),
             Action::ToggleGreeterClock,
         ),
@@ -1350,18 +1938,18 @@ fn login(app: &SettingsApp) -> Vec<Group> {
 
     // Tapety: gradient + wykryte pliki PNG. Greeter dekoduje wyłącznie PNG.
     let mut wallpaper_rows = vec![row_sub(
-        tr("Gradient"),
-        tr("No image — a subtle accent glow"),
+        app.tr("Gradient"),
+        app.tr("No image — a subtle accent glow"),
         Control::Check(app.greeter.wallpaper.is_none()),
         Action::ClearGreeterWallpaper,
     )];
 
     if let Some(desktop) = libluna_render::wallpaper::configured_path() {
         wallpaper_rows.push(row_sub(
-            tr("Desktop wallpaper"),
+            app.tr("Desktop wallpaper"),
             desktop.display().to_string(),
             Control::Button {
-                label: tr("Use"),
+                label: app.tr("Use"),
                 suggested: false,
             },
             Action::UseDesktopWallpaper,
@@ -1369,10 +1957,10 @@ fn login(app: &SettingsApp) -> Vec<Group> {
     }
 
     wallpaper_rows.push(row_sub(
-        tr("Choose from disk"),
-        tr("Pick any PNG image from your computer"),
+        app.tr("Choose from disk"),
+        app.tr("Pick any PNG image from your computer"),
         Control::Button {
-            label: tr("Browse…"),
+            label: app.tr("Browse…"),
             suggested: false,
         },
         Action::OpenWallpaperPicker,
@@ -1380,7 +1968,7 @@ fn login(app: &SettingsApp) -> Vec<Group> {
 
     if app.wallpapers.is_empty() {
         wallpaper_rows.push(info_row(
-            tr("No wallpapers found"),
+            app.tr("No wallpapers found"),
             "/usr/share/wallpapers · ~/.local/share/backgrounds",
         ));
     } else {
@@ -1403,7 +1991,7 @@ fn login(app: &SettingsApp) -> Vec<Group> {
     if let Some(current) = &app.greeter.wallpaper {
         if !app.wallpapers.iter().any(|path| path == current) {
             wallpaper_rows.push(value_row(
-                tr("Current wallpaper"),
+                app.tr("Current wallpaper"),
                 current.display().to_string(),
             ));
         }
@@ -1411,32 +1999,32 @@ fn login(app: &SettingsApp) -> Vec<Group> {
 
     let apply = vec![
         row_sub(
-            tr("Apply login screen changes"),
+            app.tr("Apply login screen changes"),
             if app.greeter_dirty {
-                tr("You have unsaved changes — administrator approval is required")
+                app.tr("You have unsaved changes — administrator approval is required")
             } else {
-                tr("Saves the current selection with administrator approval")
+                app.tr("Saves the current selection with administrator approval")
             },
             Control::Button {
-                label: tr("Apply changes"),
+                label: app.tr("Apply changes"),
                 suggested: true,
             },
             Action::ApplyGreeter,
         ),
         info_row(
-            tr("Changes require administrator approval"),
-            tr("The sign-in screen runs as a separate user"),
+            app.tr("Changes require administrator approval"),
+            app.tr("The sign-in screen runs as a separate user"),
         ),
     ];
 
     vec![
-        group(tr("Appearance"), appearance),
-        group(tr("Apply changes"), apply),
-        group(tr("Wallpaper"), wallpaper_rows),
+        group(app.tr("Appearance"), appearance),
+        group(app.tr("Apply changes"), apply),
+        group(app.tr("Wallpaper"), wallpaper_rows),
         info_group(
-            tr("Configuration"),
+            app.tr("Configuration"),
             vec![value_row(
-                tr("Configuration file"),
+                app.tr("Configuration file"),
                 GreeterSettings::config_path().display().to_string(),
             )],
         ),
@@ -1525,22 +2113,25 @@ fn network(app: &SettingsApp) -> Vec<Group> {
     let snapshot = &app.network;
     let mut status_rows = vec![
         value_row(
-            tr("Backend"),
+            app.tr("Backend"),
             if snapshot.available {
                 "NetworkManager (D-Bus)".to_owned()
             } else {
-                tr("Unavailable")
+                app.tr("Unavailable")
             },
         ),
-        value_row(tr("Connectivity"), tr(snapshot.connectivity.label())),
+        value_row(
+            app.tr("Connectivity"),
+            app.tr(snapshot.connectivity.label()),
+        ),
     ];
     if let Some(error) = &snapshot.error {
-        status_rows.push(info_row(tr("Network error"), error.clone()));
+        status_rows.push(info_row(app.tr("Network error"), error.clone()));
     }
 
     let mut wired_rows = Vec::new();
     for device in snapshot.ethernet() {
-        let state = tr(device.state.label());
+        let state = app.tr(device.state.label());
         let subtitle = match &device.ip4 {
             Some(ip) => format!("{} · {} · {ip}", device.interface, state),
             None => format!("{} · {}", device.interface, state),
@@ -1556,9 +2147,9 @@ fn network(app: &SettingsApp) -> Vec<Group> {
             subtitle,
             Control::Button {
                 label: if connected {
-                    tr("Disconnect")
+                    app.tr("Disconnect")
                 } else {
-                    tr("Connect")
+                    app.tr("Connect")
                 },
                 suggested: false,
             },
@@ -1570,79 +2161,79 @@ fn network(app: &SettingsApp) -> Vec<Group> {
         ));
         let wired = device.wired.clone().unwrap_or_default();
         let summary = if wired.is_dhcp() {
-            tr("Automatic (DHCP)")
+            app.tr("Automatic (DHCP)")
         } else if wired.address.is_empty() {
-            tr("Manual")
+            app.tr("Manual")
         } else {
             wired.address.clone()
         };
         wired_rows.push(row_sub(
-            tr("IPv4 configuration"),
+            app.tr("IPv4 configuration"),
             summary,
             Control::Button {
-                label: tr("Edit…"),
+                label: app.tr("Edit…"),
                 suggested: false,
             },
             Action::OpenWiredEditor(device.path.clone()),
         ));
         if !wired.is_dhcp() {
             if !wired.gateway.is_empty() {
-                wired_rows.push(value_row(tr("Gateway"), wired.gateway.clone()));
+                wired_rows.push(value_row(app.tr("Gateway"), wired.gateway.clone()));
             }
             if !wired.dns.is_empty() {
-                wired_rows.push(value_row(tr("DNS"), wired.dns.join(", ")));
+                wired_rows.push(value_row(app.tr("DNS"), wired.dns.join(", ")));
             }
         }
         if device.metered {
             wired_rows.push(info_row(
-                tr("Metered connection"),
-                tr("The provider may limit the amount of transferred data"),
+                app.tr("Metered connection"),
+                app.tr("The provider may limit the amount of transferred data"),
             ));
         }
     }
     if wired_rows.is_empty() {
         wired_rows.push(info_row(
-            tr("No wired device"),
-            tr("Ethernet adapter not detected"),
+            app.tr("No wired device"),
+            app.tr("Ethernet adapter not detected"),
         ));
     }
 
     let mut wifi_rows = vec![row_sub(
-        tr("Wi-Fi"),
-        tr("Wireless networks are managed by NetworkManager"),
+        app.tr("Wi-Fi"),
+        app.tr("Wireless networks are managed by NetworkManager"),
         Control::Switch(snapshot.wifi_enabled),
         Action::ToggleWifi,
     )];
     if snapshot.wifi_enabled {
         if snapshot.wifi.is_empty() {
             wifi_rows.push(info_row(
-                tr("No networks found"),
-                tr("Use Refresh to scan again"),
+                app.tr("No networks found"),
+                app.tr("Use Refresh to scan again"),
             ));
         } else {
             for net in &snapshot.wifi {
                 let mut subtitle = format!(
                     "{}% · {} · {}",
                     net.signal,
-                    tr(net.security.label()),
+                    app.tr(net.security.label()),
                     net.device_name
                 );
                 if net.known {
                     subtitle.push_str(" · ");
-                    subtitle.push_str(&tr("Saved"));
+                    subtitle.push_str(&app.tr("Saved"));
                 }
                 let supported = net.security.is_supported();
                 let control = if supported {
                     Control::Button {
                         label: if net.active {
-                            tr("Disconnect")
+                            app.tr("Disconnect")
                         } else {
-                            tr("Connect")
+                            app.tr("Connect")
                         },
                         suggested: false,
                     }
                 } else {
-                    Control::Value(tr("Unsupported"))
+                    Control::Value(app.tr("Unsupported"))
                 };
                 let action = if !supported {
                     Action::None
@@ -1667,7 +2258,7 @@ fn network(app: &SettingsApp) -> Vec<Group> {
                 .find(|known| known.ssid == active.ssid)
             {
                 wifi_rows.push(row_sub(
-                    tr("Connect automatically"),
+                    app.tr("Connect automatically"),
                     active.ssid.clone(),
                     Control::Switch(known.autoconnect),
                     Action::SetAutoconnect {
@@ -1677,36 +2268,36 @@ fn network(app: &SettingsApp) -> Vec<Group> {
                 ));
             }
             wifi_rows.push(row_sub(
-                tr("Forget this network"),
+                app.tr("Forget this network"),
                 active.ssid.clone(),
                 Control::Button {
-                    label: tr("Forget"),
+                    label: app.tr("Forget"),
                     suggested: false,
                 },
                 Action::ForgetWifi(active.ssid.clone()),
             ));
         }
         wifi_rows.push(row_sub(
-            tr("Hidden network"),
-            tr("Join a network that does not broadcast its name"),
+            app.tr("Hidden network"),
+            app.tr("Join a network that does not broadcast its name"),
             Control::Button {
-                label: tr("Join…"),
+                label: app.tr("Join…"),
                 suggested: false,
             },
             Action::OpenHiddenNetwork,
         ));
         wifi_rows.push(row(
-            tr("Scan again"),
+            app.tr("Scan again"),
             Control::Button {
-                label: tr("Refresh"),
+                label: app.tr("Refresh"),
                 suggested: false,
             },
             Action::RefreshWifi,
         ));
     } else {
         wifi_rows.push(info_row(
-            tr("Wi-Fi is off"),
-            tr("Turn on the switch above to scan for networks"),
+            app.tr("Wi-Fi is off"),
+            app.tr("Turn on the switch above to scan for networks"),
         ));
     }
 
@@ -1719,12 +2310,12 @@ fn network(app: &SettingsApp) -> Vec<Group> {
             row_sub(
                 known.ssid.clone(),
                 if known.autoconnect {
-                    tr("Saved · connects automatically")
+                    app.tr("Saved · connects automatically")
                 } else {
-                    tr("Saved")
+                    app.tr("Saved")
                 },
                 Control::Button {
-                    label: tr("Forget"),
+                    label: app.tr("Forget"),
                     suggested: false,
                 },
                 Action::ForgetProfile(known.profile.clone()),
@@ -1733,29 +2324,29 @@ fn network(app: &SettingsApp) -> Vec<Group> {
         .collect();
 
     let mut groups = vec![
-        group(tr("Status"), status_rows),
-        group(tr("Wired"), wired_rows),
-        group(tr("Wi-Fi"), wifi_rows),
+        group(app.tr("Status"), status_rows),
+        group(app.tr("Wired"), wired_rows),
+        group(app.tr("Wi-Fi"), wifi_rows),
     ];
     if !saved_rows.is_empty() {
-        groups.push(group(tr("Saved networks"), saved_rows));
+        groups.push(group(app.tr("Saved networks"), saved_rows));
     }
     groups.push(vpn_group(app));
     groups.push(info_group(
-        tr("Configuration"),
+        app.tr("Configuration"),
         vec![
-            value_row(tr("Backend"), "NetworkManager (D-Bus)"),
+            value_row(app.tr("Backend"), "NetworkManager (D-Bus)"),
             info_row(
-                tr("Passwords are sent to NetworkManager only"),
-                tr("Luna Settings does not store Wi-Fi passwords"),
+                app.tr("Passwords are sent to NetworkManager only"),
+                app.tr("Luna Settings does not store Wi-Fi passwords"),
             ),
             info_row(
-                tr("Editing saved connections"),
-                tr("Changing a saved profile may require administrator authorization"),
+                app.tr("Editing saved connections"),
+                app.tr("Changing a saved profile may require administrator authorization"),
             ),
             info_row(
-                tr("Not supported yet"),
-                tr("WEP and 802.1X (enterprise) networks"),
+                app.tr("Not supported yet"),
+                app.tr("WEP and 802.1X (enterprise) networks"),
             ),
         ],
     ));
@@ -1767,24 +2358,24 @@ fn vpn_group(app: &SettingsApp) -> Group {
     let mut rows = Vec::new();
     if !app.vpn.available && app.vpn.profiles.is_empty() {
         rows.push(info_row(
-            tr("No VPN profiles"),
+            app.tr("No VPN profiles"),
             app.vpn
                 .error
                 .clone()
-                .unwrap_or_else(|| tr("NetworkManager did not report any VPN support")),
+                .unwrap_or_else(|| app.tr("NetworkManager did not report any VPN support")),
         ));
-        return group(tr("VPN"), rows);
+        return group(app.tr("VPN"), rows);
     }
     for profile in &app.vpn.profiles {
         let state = if profile.active {
-            tr("Connected")
+            app.tr("Connected")
         } else {
-            tr("Not connected")
+            app.tr("Not connected")
         };
         let subtitle = format!("{} · {state}", vpn_kind_label(&profile.kind));
         let (labels, actions) = if profile.active {
             (
-                vec![tr("Disconnect").to_owned(), tr("Remove").to_owned()],
+                vec![app.tr("Disconnect").to_owned(), app.tr("Remove").to_owned()],
                 vec![
                     Action::VpnDisconnect(profile.uuid.clone()),
                     Action::VpnRemove(profile.uuid.clone()),
@@ -1792,7 +2383,7 @@ fn vpn_group(app: &SettingsApp) -> Group {
             )
         } else {
             (
-                vec![tr("Connect").to_owned(), tr("Remove").to_owned()],
+                vec![app.tr("Connect").to_owned(), app.tr("Remove").to_owned()],
                 vec![
                     Action::VpnConnect(profile.uuid.clone()),
                     Action::VpnRemove(profile.uuid.clone()),
@@ -1802,15 +2393,15 @@ fn vpn_group(app: &SettingsApp) -> Group {
         rows.push(row_buttons(profile.name.clone(), subtitle, labels, actions));
     }
     rows.push(row_sub(
-        tr("Import VPN profile"),
-        tr("OpenVPN (.ovpn) or WireGuard (.conf) — imported by NetworkManager"),
+        app.tr("Import VPN profile"),
+        app.tr("OpenVPN (.ovpn) or WireGuard (.conf) — imported by NetworkManager"),
         Control::Button {
-            label: tr("Import…"),
+            label: app.tr("Import…"),
             suggested: false,
         },
         Action::OpenVpnImport,
     ));
-    group(tr("VPN"), rows)
+    group(app.tr("VPN"), rows)
 }
 
 fn vpn_kind_label(kind: &str) -> String {
@@ -1841,11 +2432,11 @@ fn input(app: &SettingsApp) -> Vec<Group> {
 
     vec![
         group(
-            tr("Keyboard"),
+            app.tr("Keyboard"),
             vec![
                 row_sub(
-                    tr("Key repeat delay"),
-                    tr("How long a key must be held before it repeats"),
+                    app.tr("Key repeat delay"),
+                    app.tr("How long a key must be held before it repeats"),
                     Control::Segmented {
                         options: delay_labels,
                         selected: delay_selected,
@@ -1854,8 +2445,8 @@ fn input(app: &SettingsApp) -> Vec<Group> {
                     Action::None,
                 ),
                 row_sub(
-                    tr("Key repeat speed"),
-                    tr("Repeats per second while a key is held"),
+                    app.tr("Key repeat speed"),
+                    app.tr("Repeats per second while a key is held"),
                     Control::Segmented {
                         options: rate_labels,
                         selected: rate_selected,
@@ -1866,39 +2457,44 @@ fn input(app: &SettingsApp) -> Vec<Group> {
             ],
         ),
         group(
-            tr("Mouse and touchpad"),
+            app.tr("Mouse and touchpad"),
             vec![row_sub(
-                tr("Natural scrolling"),
-                tr("Move content in the direction of your fingers"),
+                app.tr("Natural scrolling"),
+                app.tr("Move content in the direction of your fingers"),
                 Control::Switch(app.input.natural_scroll()),
                 Action::ToggleNaturalScroll,
             )],
         ),
         group(
-            tr("In development"),
+            app.tr("In development"),
             vec![
                 info_row(
-                    tr("Tap to click"),
-                    tr("Tap-to-click and touchpad gestures are planned after the beta"),
+                    app.tr("Tap to click"),
+                    app.tr("Tap-to-click and touchpad gestures are planned after the beta"),
                 ),
                 info_row(
-                    tr("Pointer speed"),
-                    tr("Pointer acceleration is not configurable yet"),
+                    app.tr("Pointer speed"),
+                    app.tr("Pointer acceleration is not configurable yet"),
                 ),
             ],
         ),
+        subpages(
+            app.tr("More settings"),
+            &[Page::Shortcuts],
+            &app.i18n().borrow(),
+        ),
         info_group(
-            tr("Configuration"),
+            app.tr("Configuration"),
             vec![
                 value_row(
-                    tr("Input configuration"),
+                    app.tr("Input configuration"),
                     libluna_core::InputSettings::config_path()
                         .map(|path| path.display().to_string())
                         .unwrap_or_else(|| "—".to_owned()),
                 ),
                 info_row(
-                    tr("Changes apply immediately"),
-                    tr("Selene receives repeat and scrolling settings through luna-control"),
+                    app.tr("Changes apply immediately"),
+                    app.tr("Selene receives repeat and scrolling settings through luna-control"),
                 ),
             ],
         ),
@@ -1908,13 +2504,15 @@ fn input(app: &SettingsApp) -> Vec<Group> {
 fn displays(app: &SettingsApp) -> Vec<Group> {
     if app.monitors.is_empty() {
         return vec![group(
-            tr("Monitor"),
+            app.tr("Monitor"),
             vec![
                 info_row(
-                    tr("No displays detected"),
-                    tr("Selene did not report any output (nested mode shows one synthetic screen)"),
+                    app.tr("No displays detected"),
+                    app.tr(
+                        "Selene did not report any output (nested mode shows one synthetic screen)",
+                    ),
                 ),
-                info_row(tr("Diagnostics"), "$XDG_RUNTIME_DIR/luna-monitors"),
+                info_row(app.tr("Diagnostics"), "$XDG_RUNTIME_DIR/luna-monitors"),
             ],
         )];
     }
@@ -1927,7 +2525,7 @@ fn displays(app: &SettingsApp) -> Vec<Group> {
         .map(|(index, monitor)| {
             row_sub(
                 monitor.name.clone(),
-                monitor_subtitle(monitor),
+                monitor_subtitle(monitor, &app.i18n().borrow()),
                 Control::Check(index == selected),
                 Action::SelectMonitor(index),
             )
@@ -1936,13 +2534,13 @@ fn displays(app: &SettingsApp) -> Vec<Group> {
 
     let layout_rows = vec![
         info_row(
-            tr("Monitor arrangement"),
-            tr("Drag screens in the picture above; positions snap to edges and are saved immediately"),
+            app.tr("Monitor arrangement"),
+            app.tr("Drag screens in the picture above; positions snap to edges and are saved immediately"),
         ),
         row(
-            tr("Auto arrange"),
+            app.tr("Auto arrange"),
             Control::Button {
-                label: tr("Arrange"),
+                label: app.tr("Arrange"),
                 suggested: false,
             },
             Action::AutoArrangeMonitors,
@@ -1954,7 +2552,7 @@ fn displays(app: &SettingsApp) -> Vec<Group> {
     let chosen = saved.or_else(|| monitor.current_mode());
     let resolution = chosen
         .map(|mode| format!("{} × {}", mode.width, mode.height))
-        .unwrap_or_else(|| tr("Auto (native)"));
+        .unwrap_or_else(|| app.tr("Auto (native)"));
     let refresh = chosen
         .map(|mode| {
             if mode.refresh > 0 {
@@ -1963,28 +2561,37 @@ fn displays(app: &SettingsApp) -> Vec<Group> {
                 "—".to_owned()
             }
         })
-        .unwrap_or_else(|| tr("Auto"));
+        .unwrap_or_else(|| app.tr("Auto"));
+    let scale_percent = app.displays.scale_percent_for(&monitor.name).unwrap_or(100);
     let mode_rows = vec![
         row_sub(
-            tr("Resolution"),
+            app.tr("Resolution"),
             if saved.is_some() {
-                tr("Applies immediately and is remembered after logout")
+                app.tr("Applies immediately and is remembered after logout")
             } else {
-                tr("Automatic mode from the monitor")
+                app.tr("Automatic mode from the monitor")
             },
             Control::Select { value: resolution },
             Action::OpenPicker(PickerKind::Resolution),
         ),
         row(
-            tr("Refresh rate"),
+            app.tr("Refresh rate"),
             Control::Select { value: refresh },
             Action::OpenPicker(PickerKind::Refresh),
+        ),
+        row_sub(
+            app.tr("Scale"),
+            app.tr("Applies immediately and is remembered after logout"),
+            Control::Select {
+                value: format!("{scale_percent}%"),
+            },
+            Action::OpenPicker(PickerKind::Scale),
         ),
     ];
 
     let color_rows = vec![row_sub(
-        tr("Screen color"),
-        tr("Night light — warmer tones in the evening"),
+        app.tr("Screen color"),
+        app.tr("Night light — warmer tones in the evening"),
         Control::Slider {
             kind: SliderKind::NightLight,
             value: app.displays.night_light as f64 / 100.0,
@@ -1994,41 +2601,53 @@ fn displays(app: &SettingsApp) -> Vec<Group> {
 
     let brightness = match app.brightness {
         Some(v) => row(
-            tr("Screen brightness"),
+            app.tr("Screen brightness"),
             Control::Slider {
                 kind: SliderKind::Brightness,
                 value: v as f64 / 100.0,
             },
             Action::SetBrightness(0),
         ),
-        None => value_row(tr("Brightness"), tr("Unavailable")),
+        None => value_row(app.tr("Brightness"), app.tr("Unavailable")),
     };
 
     vec![
-        group(tr("Layout"), layout_rows),
-        group(tr("Monitors"), monitor_rows),
-        group(tr("Mode"), mode_rows),
-        group(tr("Color"), color_rows),
+        group(app.tr("Layout"), layout_rows),
+        group(app.tr("Monitors"), monitor_rows),
+        group(app.tr("Mode"), mode_rows),
+        group(app.tr("Color"), color_rows),
         color_profiles_group(app),
-        group(tr("Brightness"), vec![brightness]),
+        group(app.tr("Brightness"), vec![brightness]),
+        group(
+            app.tr("Defaults"),
+            vec![row_sub(
+                app.tr("Restore defaults"),
+                app.tr("Native resolution, automatic layout and no night light"),
+                Control::Button {
+                    label: app.tr("Restore"),
+                    suggested: false,
+                },
+                Action::ResetDisplays,
+            )],
+        ),
         info_group(
-            tr("Configuration"),
+            app.tr("Configuration"),
             vec![
                 info_row(
-                    tr("Resolution and refresh rate"),
-                    tr("Selene switches the mode live and remembers it in ~/.config/luna/displays.conf"),
+                    app.tr("Resolution and refresh rate"),
+                    app.tr("Selene switches the mode live and remembers it in ~/.config/luna/displays.conf"),
                 ),
                 info_row(
-                    tr("Night light"),
-                    tr("Uses the gamma table of the graphics card; applies immediately"),
+                    app.tr("Night light"),
+                    app.tr("Uses the gamma table of the graphics card; applies immediately"),
                 ),
                 info_row(
-                    tr("Monitor arrangement"),
-                    tr("Saved in ~/.config/luna/displays.conf; Selene applies it live"),
+                    app.tr("Monitor arrangement"),
+                    app.tr("Saved in ~/.config/luna/displays.conf; Selene applies it live"),
                 ),
                 info_row(
-                    tr("Color profiles"),
-                    tr("ICC profiles are managed by colord; assigning one may require administrator authorization"),
+                    app.tr("Color profiles"),
+                    app.tr("ICC profiles are managed by colord; assigning one may require administrator authorization"),
                 ),
             ],
         ),
@@ -2048,10 +2667,10 @@ fn color_profiles_group(app: &SettingsApp) -> Group {
             .colors
             .error
             .clone()
-            .unwrap_or_else(|| tr("colord did not report any display"));
+            .unwrap_or_else(|| app.tr("colord did not report any display"));
         return group(
-            tr("Color profiles"),
-            vec![info_row(tr("Color profiles unavailable"), subtitle)],
+            app.tr("Color profiles"),
+            vec![info_row(app.tr("Color profiles unavailable"), subtitle)],
         );
     }
     let mut rows = Vec::new();
@@ -2062,28 +2681,28 @@ fn color_profiles_group(app: &SettingsApp) -> Group {
             .iter()
             .find(|profile| device.profiles.contains(&profile.id))
             .map(|profile| profile.title.clone())
-            .unwrap_or_else(|| tr("None"));
+            .unwrap_or_else(|| app.tr("None"));
         rows.push(row_sub(
             device.model.clone(),
-            tr("Calibration profile for this display"),
+            app.tr("Calibration profile for this display"),
             Control::Select { value: current },
             Action::OpenColorPicker(device.id.clone()),
         ));
     }
     rows.push(row_sub(
-        tr("Import color profile"),
-        tr("ICC/ICM file — imported into colord"),
+        app.tr("Import color profile"),
+        app.tr("ICC/ICM file — imported into colord"),
         Control::Button {
-            label: tr("Import…"),
+            label: app.tr("Import…"),
             suggested: false,
         },
         Action::OpenColorImport,
     ));
-    group(tr("Color profiles"), rows)
+    group(app.tr("Color profiles"), rows)
 }
 
 /// Krótki opis monitora do listy (rozmiar, Hz, liczba trybów, pozycja).
-fn monitor_subtitle(monitor: &Monitor) -> String {
+fn monitor_subtitle(monitor: &Monitor, i18n: &LunaI18n) -> String {
     let mut parts = Vec::new();
     if monitor.width > 0 && monitor.height > 0 {
         parts.push(format!("{} × {}", monitor.width, monitor.height));
@@ -2092,10 +2711,10 @@ fn monitor_subtitle(monitor: &Monitor) -> String {
         parts.push(format!("{} Hz", monitor.refresh));
     }
     if !monitor.enabled {
-        parts.push(tr("Disabled"));
+        parts.push(i18n.tr("Disabled").to_owned());
     }
     if monitor.modes.len() > 1 {
-        parts.push(format!("{} {}", monitor.modes.len(), tr("modes")));
+        parts.push(format!("{} {}", monitor.modes.len(), i18n.tr("modes")));
     }
     if monitor.x != 0 || monitor.y != 0 {
         parts.push(format!("{},{}", monitor.x, monitor.y));
@@ -2147,10 +2766,13 @@ fn idle_row(
 
 fn sound(app: &SettingsApp) -> Vec<Group> {
     let (volume, muted) = app.volume.unwrap_or((0, false));
-    let sink = app.audio_sink.clone().unwrap_or_else(|| tr("Unavailable"));
+    let sink = app
+        .audio_sink
+        .clone()
+        .unwrap_or_else(|| app.tr("Unavailable"));
     let volume_row = if app.volume.is_some() {
         row_sub(
-            tr("Volume"),
+            app.tr("Volume"),
             sink,
             Control::Slider {
                 kind: SliderKind::Volume,
@@ -2160,9 +2782,9 @@ fn sound(app: &SettingsApp) -> Vec<Group> {
         )
     } else {
         row_sub(
-            tr("Volume"),
+            app.tr("Volume"),
             sink,
-            Control::Value(tr("Unavailable")),
+            Control::Value(app.tr("Unavailable")),
             Action::None,
         )
     };
@@ -2170,12 +2792,12 @@ fn sound(app: &SettingsApp) -> Vec<Group> {
     // ── Wyjście: lista sprzętowych urządzeń ──
     let mut output_rows = vec![
         volume_row,
-        row(tr("Mute"), Control::Switch(muted), Action::ToggleMute),
+        row(app.tr("Mute"), Control::Switch(muted), Action::ToggleMute),
     ];
     if app.audio.sinks.is_empty() {
         output_rows.push(value_row(
-            tr("Output device"),
-            tr("No audio device detected"),
+            app.tr("Output device"),
+            app.tr("No audio device detected"),
         ));
     } else {
         for device in app.audio.hardware_sinks() {
@@ -2197,8 +2819,8 @@ fn sound(app: &SettingsApp) -> Vec<Group> {
     // ── Wejście: mikrofony i inne źródła ──
     let source_rows = if app.audio.sources.is_empty() {
         vec![value_row(
-            tr("Input device"),
-            tr("No audio device detected"),
+            app.tr("Input device"),
+            app.tr("No audio device detected"),
         )]
     } else {
         app.audio
@@ -2216,13 +2838,13 @@ fn sound(app: &SettingsApp) -> Vec<Group> {
 
     // ── Korektor ──
     let mut eq_rows = vec![row_sub(
-        tr("Equalizer"),
+        app.tr("Equalizer"),
         if !app.eq_available {
-            tr("The luna-eq plugin is not installed")
+            app.tr("The luna-eq plugin is not installed")
         } else if app.eq.enabled {
-            tr("Output goes through the equalizer")
+            app.tr("Output goes through the equalizer")
         } else {
-            tr("Adds a 10-band equalizer to the output")
+            app.tr("Adds a 10-band equalizer to the output")
         },
         Control::Switch(app.eq.enabled),
         Action::ToggleEqualizer,
@@ -2232,12 +2854,12 @@ fn sound(app: &SettingsApp) -> Vec<Group> {
         let mut options: Vec<String> = Preset::ALL
             .iter()
             .map(|preset| match preset {
-                Preset::Flat => tr("Flat"),
-                Preset::Bass => tr("Bass"),
-                Preset::Treble => tr("Treble"),
-                Preset::Vocal => tr("Vocal"),
-                Preset::Rock => tr("Rock"),
-                Preset::Custom => tr("Custom"),
+                Preset::Flat => app.tr("Flat"),
+                Preset::Bass => app.tr("Bass"),
+                Preset::Treble => app.tr("Treble"),
+                Preset::Vocal => app.tr("Vocal"),
+                Preset::Rock => app.tr("Rock"),
+                Preset::Custom => app.tr("Custom"),
             })
             .collect();
         let mut actions: Vec<Action> = Preset::ALL
@@ -2247,13 +2869,13 @@ fn sound(app: &SettingsApp) -> Vec<Group> {
         let selected = match Preset::ALL.iter().position(|p| *p == detected) {
             Some(index) => index,
             None => {
-                options.push(tr("Custom"));
+                options.push(app.tr("Custom"));
                 actions.push(Action::SetEqPreset(Preset::Custom));
                 options.len() - 1
             }
         };
         eq_rows.push(row(
-            tr("Preset"),
+            app.tr("Preset"),
             Control::Segmented {
                 options,
                 selected,
@@ -2262,7 +2884,7 @@ fn sound(app: &SettingsApp) -> Vec<Group> {
             Action::None,
         ));
         eq_rows.push(row_sub(
-            tr("Preamp"),
+            app.tr("Preamp"),
             format!("{:+.1} dB", app.eq.preamp),
             Control::Slider {
                 kind: SliderKind::EqPreamp,
@@ -2283,21 +2905,21 @@ fn sound(app: &SettingsApp) -> Vec<Group> {
         }
         if app.eq.max_boost() > 0.0 && app.eq.preamp >= 0.0 {
             eq_rows.push(row_sub(
-                tr("Clipping protection"),
-                tr("Set the preamp a few dB below the highest boost"),
+                app.tr("Clipping protection"),
+                app.tr("Set the preamp a few dB below the highest boost"),
                 Control::None,
                 Action::None,
             ));
         }
         if let Some(err) = &app.eq_error {
-            eq_rows.push(info_row(tr("Equalizer problem"), err.clone()));
+            eq_rows.push(info_row(app.tr("Equalizer problem"), err.clone()));
         }
     }
 
     vec![
-        group(tr("Sound"), output_rows),
-        group(tr("Input"), source_rows),
-        group(tr("Equalizer"), eq_rows),
+        group(app.tr("Sound"), output_rows),
+        group(app.tr("Input"), source_rows),
+        group(app.tr("Equalizer"), eq_rows),
     ]
 }
 
@@ -2305,26 +2927,26 @@ fn users(app: &SettingsApp) -> Vec<Group> {
     let mut rows = Vec::new();
     if app.accounts.is_empty() {
         rows.push(value_row(
-            tr("Accounts"),
-            tr("No local accounts were found"),
+            app.tr("Accounts"),
+            app.tr("No local accounts were found"),
         ));
     }
     for account in &app.accounts {
         let role = if account.is_admin() {
-            tr("Administrator")
+            app.tr("Administrator")
         } else {
-            tr("Standard user")
+            app.tr("Standard user")
         };
         let mut subtitle = role;
         if account.current {
             subtitle.push_str(" · ");
-            subtitle.push_str(&tr("Current account"));
+            subtitle.push_str(&app.tr("Current account"));
         }
         rows.push(row_sub(
             account.display_name().to_owned(),
             subtitle,
             Control::Button {
-                label: tr("Change password"),
+                label: app.tr("Change password"),
                 suggested: false,
             },
             Action::OpenPasswordChange(account.login.clone()),
@@ -2334,53 +2956,81 @@ fn users(app: &SettingsApp) -> Vec<Group> {
     let current = app.accounts.iter().find(|account| account.current);
     let details = match current {
         Some(account) => vec![
-            value_row(tr("Login"), account.login.clone()),
-            value_row(tr("Full name"), account.display_name().to_owned()),
+            value_row(app.tr("Login"), account.login.clone()),
+            value_row(app.tr("Full name"), account.display_name().to_owned()),
             value_row(
-                tr("Account type"),
+                app.tr("Account type"),
                 if account.is_admin() {
-                    tr("Administrator")
+                    app.tr("Administrator")
                 } else {
-                    tr("Standard user")
+                    app.tr("Standard user")
                 },
             ),
-            value_row(tr("Home folder"), account.home.clone()),
-            value_row(tr("Shell"), account.shell.clone()),
+            value_row(app.tr("Home folder"), account.home.clone()),
+            value_row(app.tr("Shell"), account.shell.clone()),
         ],
-        None => vec![value_row(tr("Current account"), tr("Unavailable"))],
+        None => vec![value_row(app.tr("Current account"), app.tr("Unavailable"))],
     };
 
     let helper_ready = crate::accounts_admin::helper_path().is_some();
+    let initials = current
+        .map(|account| crate::avatar::initials(account.display_name(), &account.login))
+        .unwrap_or_else(|| crate::avatar::initials("", &app.user));
+    let mut profile = vec![row_sub(
+        app.tr("Profile picture"),
+        if app.avatar.is_some() {
+            app.tr("Shown on the sign-in screen and in the users list")
+        } else {
+            app.tr("Initials are shown until you pick a picture")
+        },
+        Control::Avatar {
+            image: app.avatar.clone(),
+            initials,
+        },
+        Action::OpenAvatarPicker,
+    )];
+    if app.avatar.is_some() {
+        profile.push(row_sub(
+            app.tr("Remove picture"),
+            app.tr("Return to the initials of your name"),
+            Control::Button {
+                label: app.tr("Remove"),
+                suggested: false,
+            },
+            Action::RemoveAvatar,
+        ));
+    }
     vec![
-        group(tr("Accounts"), rows),
+        group(app.tr("Profile picture"), profile),
+        group(app.tr("Accounts"), rows),
         sessions_group(app),
         group(
-            tr("Manage accounts"),
+            app.tr("Manage accounts"),
             vec![row_sub(
-                tr("Add account"),
+                app.tr("Add account"),
                 if helper_ready {
-                    tr("Creates a home folder and asks for the administrator password")
+                    app.tr("Creates a home folder and asks for the administrator password")
                 } else {
-                    tr("The luna-accounts helper is missing — reinstall Luna")
+                    app.tr("The luna-accounts helper is missing — reinstall Luna")
                 },
                 Control::Button {
-                    label: tr("Add account"),
+                    label: app.tr("Add account"),
                     suggested: true,
                 },
                 Action::OpenAddAccount,
             )],
         ),
-        group(tr("Current account"), details),
+        group(app.tr("Current account"), details),
         info_group(
-            tr("Account management"),
+            app.tr("Account management"),
             vec![
                 info_row(
-                    tr("How changes are applied"),
-                    tr("Passwords are sent to the luna-accounts helper through sudo (never as arguments)"),
+                    app.tr("How changes are applied"),
+                    app.tr("Passwords are sent to the luna-accounts helper through sudo (never as arguments)"),
                 ),
                 info_row(
-                    tr("Administrator rights"),
-                    tr("Membership in the wheel, sudo or admin group"),
+                    app.tr("Administrator rights"),
+                    app.tr("Membership in the wheel, sudo or admin group"),
                 ),
             ],
         ),
@@ -2392,11 +3042,11 @@ fn sessions_group(app: &SettingsApp) -> Group {
     let mut rows = Vec::new();
     if !app.sessions.available && app.sessions.sessions.is_empty() {
         rows.push(info_row(
-            tr("Sessions unavailable"),
+            app.tr("Sessions unavailable"),
             app.sessions
                 .error
                 .clone()
-                .unwrap_or_else(|| tr("logind did not report any sessions")),
+                .unwrap_or_else(|| app.tr("logind did not report any sessions")),
         ));
     }
     for session in &app.sessions.sessions {
@@ -2406,35 +3056,38 @@ fn sessions_group(app: &SettingsApp) -> Group {
             "tty" => "TTY",
             other => other,
         };
-        let subtitle = format!("{kind} · {}", seat_label(&session.seat));
+        let subtitle = format!(
+            "{kind} · {}",
+            seat_label(&session.seat, &app.i18n().borrow())
+        );
         if session.current {
             rows.push(row_sub(
                 session.user.clone(),
-                format!("{} · {}", subtitle, tr("Current session")),
-                Control::Value(tr("This session").to_owned()),
+                format!("{} · {}", subtitle, app.tr("Current session")),
+                Control::Value(app.tr("This session").to_owned()),
                 Action::None,
             ));
         } else {
             rows.push(row_buttons(
                 session.user.clone(),
                 subtitle,
-                vec![tr("Switch").to_owned()],
+                vec![app.tr("Switch").to_owned()],
                 vec![Action::SwitchSession(session.id.clone())],
             ));
         }
     }
     if rows.is_empty() {
         rows.push(info_row(
-            tr("Other sessions"),
-            tr("Only your session is active"),
+            app.tr("Other sessions"),
+            app.tr("Only your session is active"),
         ));
     }
-    group(tr("Sessions"), rows)
+    group(app.tr("Sessions"), rows)
 }
 
-fn seat_label(seat: &str) -> String {
+fn seat_label(seat: &str, i18n: &LunaI18n) -> String {
     if seat.is_empty() {
-        tr("None").to_owned()
+        i18n.tr("None").to_owned()
     } else {
         seat.to_owned()
     }
@@ -2445,13 +3098,13 @@ fn bluetooth(app: &SettingsApp) -> Vec<Group> {
     let mut groups = Vec::new();
     if snapshot.adapters.is_empty() {
         groups.push(group(
-            tr("Bluetooth"),
+            app.tr("Bluetooth"),
             vec![info_row(
-                tr("No Bluetooth adapter found"),
+                app.tr("No Bluetooth adapter found"),
                 snapshot
                     .error
                     .clone()
-                    .unwrap_or_else(|| tr("Make sure the bluetooth service is running")),
+                    .unwrap_or_else(|| app.tr("Make sure the bluetooth service is running")),
             )],
         ));
     } else {
@@ -2470,19 +3123,19 @@ fn bluetooth(app: &SettingsApp) -> Vec<Group> {
                 )
             })
             .collect();
-        groups.push(group(tr("Adapter"), adapter_rows));
+        groups.push(group(app.tr("Adapter"), adapter_rows));
 
         let adapter = &snapshot.adapters[0];
         groups.push(group(
-            tr("Discovery"),
+            app.tr("Discovery"),
             vec![row_sub(
-                tr("Scan for devices"),
+                app.tr("Scan for devices"),
                 if !adapter.powered {
-                    tr("Turn on the adapter to scan")
+                    app.tr("Turn on the adapter to scan")
                 } else if adapter.discovering {
-                    tr("Scanning…")
+                    app.tr("Scanning…")
                 } else {
-                    tr("Start a scan to find nearby devices")
+                    app.tr("Start a scan to find nearby devices")
                 },
                 Control::Switch(adapter.discovering),
                 Action::SetBluetoothDiscovery {
@@ -2496,11 +3149,11 @@ fn bluetooth(app: &SettingsApp) -> Vec<Group> {
     let mut device_rows = Vec::new();
     for device in &snapshot.devices {
         let state = if device.connected {
-            tr("Connected")
+            app.tr("Connected")
         } else if device.paired {
-            tr("Paired")
+            app.tr("Paired")
         } else {
-            tr("Available")
+            app.tr("Available")
         };
         let mut subtitle = device.address.clone();
         if let Some(rssi) = device.rssi {
@@ -2511,12 +3164,12 @@ fn bluetooth(app: &SettingsApp) -> Vec<Group> {
 
         let (labels, actions) = if device.connected {
             (
-                vec![tr("Disconnect").to_owned()],
+                vec![app.tr("Disconnect").to_owned()],
                 vec![Action::BluetoothDisconnect(device.path.clone())],
             )
         } else if device.paired {
             (
-                vec![tr("Connect").to_owned(), tr("Remove").to_owned()],
+                vec![app.tr("Connect").to_owned(), app.tr("Remove").to_owned()],
                 vec![
                     Action::BluetoothConnect(device.path.clone()),
                     Action::BluetoothRemove {
@@ -2527,7 +3180,7 @@ fn bluetooth(app: &SettingsApp) -> Vec<Group> {
             )
         } else {
             (
-                vec![tr("Pair").to_owned()],
+                vec![app.tr("Pair").to_owned()],
                 vec![Action::BluetoothPair(device.path.clone())],
             )
         };
@@ -2535,18 +3188,18 @@ fn bluetooth(app: &SettingsApp) -> Vec<Group> {
     }
     if device_rows.is_empty() {
         device_rows.push(info_row(
-            tr("Devices"),
-            tr("No devices yet — start scanning"),
+            app.tr("Devices"),
+            app.tr("No devices yet — start scanning"),
         ));
     }
-    groups.push(group(tr("Devices"), device_rows));
+    groups.push(group(app.tr("Devices"), device_rows));
     groups.push(info_group(
-        tr("Bluetooth"),
+        app.tr("Bluetooth"),
         vec![
-            value_row(tr("Backend"), "BlueZ (D-Bus)"),
+            value_row(app.tr("Backend"), "BlueZ (D-Bus)"),
             info_row(
-                tr("Pairing"),
-                tr("Devices that require a PIN or passkey are not supported yet"),
+                app.tr("Pairing"),
+                app.tr("Devices that require a PIN or passkey are not supported yet"),
             ),
         ],
     ));
@@ -2557,7 +3210,7 @@ fn printers(app: &SettingsApp) -> Vec<Group> {
     let snapshot = &app.printers;
     let mut rows = Vec::new();
     for printer in &snapshot.printers {
-        let mut subtitle = printer_state(printer);
+        let mut subtitle = printer_state(printer, &app.i18n().borrow());
         if let Some(uri) = &printer.uri {
             subtitle.push_str(" · ");
             subtitle.push_str(uri);
@@ -2565,52 +3218,52 @@ fn printers(app: &SettingsApp) -> Vec<Group> {
         let mut labels = Vec::new();
         let mut actions = Vec::new();
         if !printer.is_default {
-            labels.push(tr("Set default").to_owned());
+            labels.push(app.tr("Set default").to_owned());
             actions.push(Action::PrinterDefault(printer.name.clone()));
         }
         labels.push(if printer.enabled {
-            tr("Disable").to_owned()
+            app.tr("Disable").to_owned()
         } else {
-            tr("Enable").to_owned()
+            app.tr("Enable").to_owned()
         });
         actions.push(Action::PrinterEnabled {
             name: printer.name.clone(),
             enabled: !printer.enabled,
         });
-        labels.push(tr("Remove").to_owned());
+        labels.push(app.tr("Remove").to_owned());
         actions.push(Action::PrinterRemove(printer.name.clone()));
         rows.push(row_buttons(printer.name.clone(), subtitle, labels, actions));
     }
     if rows.is_empty() {
         rows.push(info_row(
-            tr("No printers found"),
+            app.tr("No printers found"),
             snapshot
                 .error
                 .clone()
-                .unwrap_or_else(|| tr("Make sure CUPS is running")),
+                .unwrap_or_else(|| app.tr("Make sure CUPS is running")),
         ));
     }
     vec![
-        group(tr("Printers"), rows),
+        group(app.tr("Printers"), rows),
         group(
-            tr("Add printer"),
+            app.tr("Add printer"),
             vec![row_sub(
-                tr("Network printer (driverless)"),
-                tr("IPP address, e.g. ipp://printer.local:631/ipp/print"),
+                app.tr("Network printer (driverless)"),
+                app.tr("IPP address, e.g. ipp://printer.local:631/ipp/print"),
                 Control::Button {
-                    label: tr("Add printer…"),
+                    label: app.tr("Add printer…"),
                     suggested: true,
                 },
                 Action::OpenPrinterAdd,
             )],
         ),
         info_group(
-            tr("Printing"),
+            app.tr("Printing"),
             vec![
-                value_row(tr("Backend"), "CUPS (lpstat / lpadmin)"),
+                value_row(app.tr("Backend"), "CUPS (lpstat / lpadmin)"),
                 info_row(
-                    tr("Administrator authorization"),
-                    tr("Adding, removing and changing printers asks polkit for permission"),
+                    app.tr("Administrator authorization"),
+                    app.tr("Adding, removing and changing printers asks polkit for permission"),
                 ),
             ],
         ),
@@ -2618,14 +3271,14 @@ fn printers(app: &SettingsApp) -> Vec<Group> {
 }
 
 /// Stan drukarki z `lpstat` sprowadzony do krótkiej etykiety.
-fn printer_state(printer: &luna::printers::Printer) -> String {
+fn printer_state(printer: &luna::printers::Printer, i18n: &LunaI18n) -> String {
     let info = printer.info.to_ascii_lowercase();
     if !printer.enabled || info.contains("disabled") {
-        tr("Disabled")
+        i18n.tr("Disabled").to_owned()
     } else if info.contains("now printing") {
-        tr("Printing")
+        i18n.tr("Printing").to_owned()
     } else if info.contains("is idle") {
-        tr("Idle")
+        i18n.tr("Idle").to_owned()
     } else {
         printer.info.clone()
     }
@@ -2646,10 +3299,10 @@ fn accessibility(app: &SettingsApp) -> Vec<Group> {
         .unwrap_or(0);
     vec![
         group(
-            tr("Text size"),
+            app.tr("Text size"),
             vec![row_sub(
-                tr("Text size"),
-                tr("Applies to all Luna applications and the shell"),
+                app.tr("Text size"),
+                app.tr("Applies to all Luna applications and the shell"),
                 Control::Segmented {
                     options,
                     selected,
@@ -2659,30 +3312,30 @@ fn accessibility(app: &SettingsApp) -> Vec<Group> {
             )],
         ),
         group(
-            tr("Contrast"),
+            app.tr("Contrast"),
             vec![row_sub(
-                tr("High contrast"),
-                tr("Stronger borders and black-and-white text"),
+                app.tr("High contrast"),
+                app.tr("Stronger borders and black-and-white text"),
                 Control::Switch(app.accessibility.high_contrast),
                 Action::ToggleHighContrast,
             )],
         ),
         group(
-            tr("Motion"),
+            app.tr("Motion"),
             vec![row_sub(
-                tr("Reduce motion"),
-                tr("Disables toast and transition animations"),
+                app.tr("Reduce motion"),
+                app.tr("Disables toast and transition animations"),
                 Control::Switch(app.accessibility.reduce_motion),
                 Action::ToggleReduceMotion,
             )],
         ),
         info_group(
-            tr("Accessibility"),
+            app.tr("Accessibility"),
             vec![
-                info_row(tr("Configuration"), "~/.config/luna/accessibility.conf"),
+                info_row(app.tr("Configuration"), "~/.config/luna/accessibility.conf"),
                 info_row(
-                    tr("Magnifier and on-screen keyboard"),
-                    tr("Planned — not part of the beta yet"),
+                    app.tr("Magnifier and on-screen keyboard"),
+                    app.tr("Planned — not part of the beta yet"),
                 ),
             ],
         ),
@@ -2693,11 +3346,11 @@ fn default_apps(app: &SettingsApp) -> Vec<Group> {
     let mut rows = Vec::new();
     if !app.defaults.available && app.defaults.apps.is_empty() {
         rows.push(info_row(
-            tr("Default applications unavailable"),
+            app.tr("Default applications unavailable"),
             app.defaults
                 .error
                 .clone()
-                .unwrap_or_else(|| tr("xdg-mime is not available")),
+                .unwrap_or_else(|| app.tr("xdg-mime is not available")),
         ));
     } else {
         for (index, category) in luna::default_apps::CATEGORIES.iter().enumerate() {
@@ -2705,25 +3358,25 @@ fn default_apps(app: &SettingsApp) -> Vec<Group> {
                 .defaults
                 .current_name(index)
                 .map(str::to_owned)
-                .unwrap_or_else(|| tr("Not set"));
+                .unwrap_or_else(|| app.tr("Not set"));
             rows.push(row_sub(
-                tr(category.key),
-                tr("Application used for this kind of file or link"),
+                app.tr(category.key),
+                app.tr("Application used for this kind of file or link"),
                 Control::Select { value },
                 Action::OpenDefaultAppPicker(index),
             ));
         }
     }
     vec![
-        group(tr("Default applications"), rows),
+        group(app.tr("Default applications"), rows),
         info_group(
-            tr("Default applications"),
+            app.tr("Default applications"),
             vec![
                 info_row(
-                    tr("How it works"),
-                    tr("Changes are written to mimeapps.list with xdg-mime"),
+                    app.tr("How it works"),
+                    app.tr("Changes are written to mimeapps.list with xdg-mime"),
                 ),
-                info_row(tr("Configuration"), "~/.config/mimeapps.list"),
+                info_row(app.tr("Configuration"), "~/.config/mimeapps.list"),
             ],
         ),
     ]
@@ -2732,17 +3385,18 @@ fn default_apps(app: &SettingsApp) -> Vec<Group> {
 fn shortcuts(app: &SettingsApp) -> Vec<Group> {
     let mut rows = Vec::new();
     for action in libluna_core::ShortcutAction::ALL {
-        let label = shortcut_action_label(action);
+        let label = shortcut_action_label(action, &app.i18n().borrow());
         let value = app
             .shortcuts
             .binding(action)
             .map(|binding| binding.format())
-            .unwrap_or_else(|| tr("Not set"));
+            .unwrap_or_else(|| app.tr("Not set"));
         let subtitle = match action {
             libluna_core::ShortcutAction::Workspace(_) => {
-                tr("Hold Shift while pressing to move the window")
+                app.tr("Hold Shift while pressing to move the window")
             }
-            _ => tr("Click to record a new combination"),
+            libluna_core::ShortcutAction::Overview => app.tr("Same preview as the top-left corner"),
+            _ => app.tr("Click to record a new combination"),
         };
         rows.push(row_sub(
             label,
@@ -2754,27 +3408,33 @@ fn shortcuts(app: &SettingsApp) -> Vec<Group> {
             Action::RecordShortcut(action),
         ));
     }
+    rows.push(info_row(
+        "PrintScreen",
+        app.tr(
+            "Takes a screenshot immediately, without the menu, in addition to the shortcut above",
+        ),
+    ));
     vec![
-        group(tr("Shortcuts"), rows),
+        group(app.tr("Shortcuts"), rows),
         group(
-            tr("Reset"),
+            app.tr("Reset"),
             vec![row_sub(
-                tr("Restore defaults"),
-                tr("All shortcuts return to the built-in values"),
+                app.tr("Restore defaults"),
+                app.tr("All shortcuts return to the built-in values"),
                 Control::Button {
-                    label: tr("Reset to defaults"),
+                    label: app.tr("Reset to defaults"),
                     suggested: false,
                 },
                 Action::ResetShortcuts,
             )],
         ),
         info_group(
-            tr("Shortcuts"),
+            app.tr("Shortcuts"),
             vec![
-                info_row(tr("Configuration"), "~/.config/luna/shortcuts.conf"),
+                info_row(app.tr("Configuration"), "~/.config/luna/shortcuts.conf"),
                 info_row(
-                    tr("Fixed shortcuts"),
-                    tr("Alt+Tab, Alt+F4 and media keys are always handled by the compositor"),
+                    app.tr("Fixed shortcuts"),
+                    app.tr("Alt+Tab, Alt+F4 and media keys are always handled by the compositor"),
                 ),
             ],
         ),
@@ -2782,77 +3442,77 @@ fn shortcuts(app: &SettingsApp) -> Vec<Group> {
 }
 
 /// Nazwa akcji skrótu (z numerem przestrzeni).
-pub fn shortcut_action_label(action: libluna_core::ShortcutAction) -> String {
+pub fn shortcut_action_label(action: libluna_core::ShortcutAction, i18n: &LunaI18n) -> String {
     match action {
         libluna_core::ShortcutAction::Workspace(index) => {
-            tr_args("Workspace {n}", &[("n", &(index + 1).to_string())])
+            i18n.tr_args("Workspace {n}", &[("n", &(index + 1).to_string())])
         }
-        other => tr(other.label_key()),
+        other => i18n.tr(other.label_key()).to_owned(),
     }
 }
 
 fn power(app: &SettingsApp) -> Vec<Group> {
     let battery_rows = match app.battery {
         Some(b) => vec![
-            value_row(tr("Level"), format!("{}%", b.percent)),
+            value_row(app.tr("Level"), format!("{}%", b.percent)),
             value_row(
-                tr("Status"),
+                app.tr("Status"),
                 if b.charging {
-                    tr("Charging")
+                    app.tr("Charging")
                 } else {
-                    tr("Discharging")
+                    app.tr("Discharging")
                 },
             ),
             value_row(
-                tr("Remaining time"),
+                app.tr("Remaining time"),
                 match b.minutes {
                     Some(m) if m > 0 => format!("{} h {} min", m / 60, m % 60),
                     _ => "—".to_owned(),
                 },
             ),
         ],
-        None => vec![value_row(tr("Battery"), tr("No battery (desktop)"))],
+        None => vec![value_row(app.tr("Battery"), app.tr("No battery (desktop)"))],
     };
 
-    let mut groups = vec![group(tr("Battery"), battery_rows)];
+    let mut groups = vec![group(app.tr("Battery status"), battery_rows)];
     if app.power_profiles.available {
         groups.push(power_profile_group(app));
     } else {
         let reason =
-            tr("Install power-profiles-daemon to choose Power saver, Balanced or Performance");
+            app.tr("Install power-profiles-daemon to choose Power saver, Balanced or Performance");
         groups.push(group(
-            tr("Power profile"),
+            app.tr("Power profile"),
             vec![
-                info_row(tr("Power profiles are unavailable"), reason),
+                info_row(app.tr("Power profiles are unavailable"), reason),
                 row(
-                    tr("Use the power-saver profile"),
+                    app.tr("Use the power-saver profile"),
                     Control::Switch(app.power_saver),
                     Action::TogglePowerSaver,
                 )
-                .with_subtitle(tr(
-                    "Without the daemon this only limits the compositor frame rate",
-                )),
+                .with_subtitle(
+                    app.tr("Without the daemon this only limits the compositor frame rate"),
+                ),
             ],
         ));
     }
     groups.push(group(
-        tr("Screen and sleep"),
+        app.tr("Screen and sleep"),
         vec![
             idle_row(
-                tr("Turn off screen after"),
-                tr("The screen goes dark until you move the mouse or press a key"),
+                app.tr("Turn off screen after"),
+                app.tr("The screen goes dark until you move the mouse or press a key"),
                 app.idle.screen_off_secs,
                 Action::SetIdleScreenOff,
             ),
             row_sub(
-                tr("Lock when the screen turns off"),
-                tr("Requires the lock screen (works with luna-lock)"),
+                app.tr("Lock when the screen turns off"),
+                app.tr("Requires the lock screen (works with luna-lock)"),
                 Control::Switch(app.idle.lock_on_blank),
                 Action::ToggleLockOnBlank,
             ),
             idle_row(
-                tr("Sleep after"),
-                tr("Suspends the computer using logind"),
+                app.tr("Sleep after"),
+                app.tr("Suspends the computer using logind"),
                 app.idle.suspend_secs,
                 Action::SetIdleSuspend,
             ),
@@ -2866,7 +3526,7 @@ fn power_profile_group(app: &SettingsApp) -> Group {
     let options: Vec<String> = profiles
         .choices
         .iter()
-        .map(|name| power_profile_label(name))
+        .map(|name| power_profile_label(name, &app.i18n().borrow()))
         .collect();
     let actions: Vec<Action> = profiles
         .choices
@@ -2879,10 +3539,10 @@ fn power_profile_group(app: &SettingsApp) -> Group {
         .position(|name| name == &profiles.active)
         .unwrap_or(0);
     group(
-        tr("Power profile"),
+        app.tr("Power profile"),
         vec![row_sub(
-            tr("Profile"),
-            tr("Managed by power-profiles-daemon; applies immediately"),
+            app.tr("Profile"),
+            app.tr("Managed by power-profiles-daemon; applies immediately"),
             Control::Segmented {
                 options,
                 selected,
@@ -2893,35 +3553,40 @@ fn power_profile_group(app: &SettingsApp) -> Group {
     )
 }
 
-fn power_profile_label(name: &str) -> String {
+fn power_profile_label(name: &str, i18n: &LunaI18n) -> String {
     match name {
-        "power-saver" => tr("Power saver").to_owned(),
-        "balanced" => tr("Balanced").to_owned(),
-        "performance" => tr("Performance").to_owned(),
+        "power-saver" => i18n.tr("Power saver").to_owned(),
+        "balanced" => i18n.tr("Balanced").to_owned(),
+        "performance" => i18n.tr("Performance").to_owned(),
         other => other.to_owned(),
     }
 }
 
-fn system() -> Vec<Group> {
+fn system(app: &SettingsApp) -> Vec<Group> {
     vec![
         group(
-            tr("Device"),
+            app.tr("Device"),
             vec![
-                value_row(tr("Hostname"), hostname()),
-                value_row(tr("Operating system"), os_pretty_name()),
-                value_row(tr("Kernel"), kernel_release()),
-                value_row(tr("Architecture"), std::env::consts::ARCH),
+                value_row(app.tr("Hostname"), hostname(&app.i18n().borrow())),
+                value_row(app.tr("Operating system"), os_pretty_name()),
+                value_row(app.tr("Kernel"), kernel_release(&app.i18n().borrow())),
+                value_row(app.tr("Architecture"), std::env::consts::ARCH),
             ],
         ),
         group(
-            tr("Environment"),
+            app.tr("Environment"),
             vec![
-                value_row(tr("User"), user_name()),
-                value_row(tr("Compositor"), "Selene"),
-                value_row(tr("Shell"), "luna-shell"),
-                value_row(tr("Toolkit"), "libLuna"),
-                value_row(tr("Luna version"), env!("CARGO_PKG_VERSION")),
+                value_row(app.tr("User"), user_name()),
+                value_row(app.tr("Compositor"), "Selene"),
+                value_row(app.tr("Shell"), "luna-shell"),
+                value_row(app.tr("Toolkit"), "libLuna"),
+                value_row(app.tr("Luna version"), libluna_core::VERSION),
             ],
+        ),
+        subpages(
+            app.tr("More settings"),
+            &[Page::Network, Page::Bluetooth, Page::Printers],
+            &app.i18n().borrow(),
         ),
     ]
 }
@@ -2929,29 +3594,29 @@ fn system() -> Vec<Group> {
 fn about(app: &SettingsApp) -> Vec<Group> {
     let mut groups = vec![
         group(
-            tr("About Luna"),
+            app.tr("About Luna"),
             vec![
                 row(
-                    tr("Version"),
-                    Control::Value(env!("CARGO_PKG_VERSION").to_owned()),
+                    app.tr("Version"),
+                    Control::Value(libluna_core::VERSION.to_owned()),
                     Action::AboutVersionClick,
                 ),
-                value_row(tr("Desktop environment"), "Luna"),
-                value_row(tr("Compositor"), "Selene"),
-                value_row(tr("Toolkit"), "libLuna"),
-                value_row(tr("License"), "GPL-3.0-or-later"),
+                value_row(app.tr("Desktop environment"), "Luna"),
+                value_row(app.tr("Compositor"), "Selene"),
+                value_row(app.tr("Toolkit"), "libLuna"),
+                value_row(app.tr("License"), "GPL-3.0-or-later"),
             ],
         ),
         info_group(
-            tr("Information"),
+            app.tr("Information"),
             vec![
                 info_row(
-                    tr("Luna is a lightweight desktop environment written in Rust."),
+                    app.tr("Luna is a lightweight desktop environment written in Rust."),
                     "Wayland · libLuna",
                 ),
                 info_row(
-                    tr("Built with libLuna — no GTK, no Qt."),
-                    "github.com/mijsys/libLuna",
+                    app.tr("Built with libLuna — no GTK, no Qt."),
+                    "github.com/LunaDesktop/libLuna",
                 ),
             ],
         ),
@@ -2960,13 +3625,19 @@ fn about(app: &SettingsApp) -> Vec<Group> {
         groups.insert(
             1,
             group(
-                tr("Secret"),
+                app.tr("Secret"),
                 vec![
                     info_row(
-                        tr("Moon egg"),
-                        tr("Mokosz watches over your desktop. Five clicks well spent."),
+                        app.tr("Moon egg"),
+                        app.tr("Mokosz watches over your desktop. Five clicks well spent."),
                     ),
-                    value_row(tr("Secret code"), "LUNA-5-MOKOSZ"),
+                    value_row(app.tr("Secret code"), libluna_core::egg::CODE),
+                    value_row(
+                        app.tr("Where"),
+                        app.tr(
+                            "Files — rename something to it · Terminal — type it and press Enter",
+                        ),
+                    ),
                 ],
             ),
         );
@@ -3105,6 +3776,14 @@ pub(crate) fn parse_runtime_outputs(text: &str) -> Vec<Monitor> {
         let width = fields[1].trim().parse().unwrap_or(0);
         let height = fields[2].trim().parse().unwrap_or(0);
         let refresh = fields[3].trim().parse().unwrap_or(0);
+        // Starsze Selene zapisywało mHz (`74973`); normalizujemy do Hz.
+        //
+        // Older Selene snapshots used millihertz; normalise to Hz.
+        let refresh: u32 = if refresh > 1000 {
+            (f64::from(refresh) / 1000.0).round() as u32
+        } else {
+            refresh
+        };
         let x = fields[4].trim().parse().unwrap_or(0);
         let y = fields[5].trim().parse().unwrap_or(0);
         let mut modes: Vec<OutputMode> = fields[7]
@@ -3207,14 +3886,15 @@ fn os_pretty_name() -> String {
         .unwrap_or_else(|| "Linux".to_owned())
 }
 
-fn kernel_release() -> String {
-    read_trim("/proc/sys/kernel/osrelease".into()).unwrap_or_else(|| tr("Not detected"))
+fn kernel_release(i18n: &LunaI18n) -> String {
+    read_trim("/proc/sys/kernel/osrelease".into())
+        .unwrap_or_else(|| i18n.tr("Not detected").to_owned())
 }
 
-fn hostname() -> String {
+fn hostname(i18n: &LunaI18n) -> String {
     read_trim("/etc/hostname".into())
         .or_else(|| std::env::var("HOSTNAME").ok().filter(|s| !s.is_empty()))
-        .unwrap_or_else(|| tr("Not detected"))
+        .unwrap_or_else(|| i18n.tr("Not detected").to_owned())
 }
 
 fn user_name() -> String {
@@ -3227,11 +3907,14 @@ fn user_name() -> String {
 mod tests {
     use super::*;
 
+    fn tr(key: &str) -> String {
+        crate::i18n::new("en").tr(key).to_owned()
+    }
+
     #[test]
     fn all_pages_have_titles_and_icons() {
         for page in Page::ALL {
             assert!(!page.title_key().is_empty());
-            assert!(!page.subtitle_key().is_empty());
         }
     }
 
@@ -3422,6 +4105,37 @@ mod tests {
             }
             other => panic!("oczekiwano przycisków, jest {other:?}"),
         }
+    }
+
+    #[test]
+    fn displays_page_offers_interface_scale() {
+        let mut app = app_with(Page::Displays);
+        app.monitors = vec![Monitor {
+            name: "DP-1".into(),
+            connected: true,
+            enabled: true,
+            width: 1920,
+            height: 1080,
+            refresh: 60,
+            x: 0,
+            y: 0,
+            modes: vec![OutputMode::new(1920, 1080, 60)],
+        }];
+        app.selected_monitor = 0;
+        app.displays.set_scale_percent("DP-1", Some(125));
+
+        let groups = groups(&app);
+        let row = groups
+            .iter()
+            .flat_map(|group| group.rows.iter())
+            .find(|row| row.title == tr("Scale"))
+            .expect("wiersz skali interfejsu");
+        assert!(
+            matches!(&row.control, Control::Select { value } if value == "125%"),
+            "oczekiwano 125%, jest {:?}",
+            row.control
+        );
+        assert_eq!(row.action, Action::OpenPicker(PickerKind::Scale));
     }
 
     #[test]
@@ -3711,6 +4425,77 @@ mod tests {
             .find(|group| group.title == tr("Current account"))
             .expect("grupa szczegółów");
         assert!(details.rows.iter().any(|row| row.title == tr("Login")));
+    }
+
+    #[test]
+    fn users_page_offers_profile_picture() {
+        use libluna_core::accounts::UserAccount;
+
+        let mut app = SettingsApp::new(&libluna_core::ThemeSettings::load());
+        app.page = Page::Users;
+        app.user = "ala".to_owned();
+        app.avatar = None;
+        app.accounts = vec![UserAccount {
+            login: "ala".to_owned(),
+            full_name: "Ala Kowalska".to_owned(),
+            uid: 1000,
+            gid: 1000,
+            home: "/home/ala".to_owned(),
+            shell: "/bin/bash".to_owned(),
+            admin: false,
+            current: true,
+        }];
+        let page_groups = groups(&app);
+        let profile = page_groups
+            .iter()
+            .find(|group| group.title == tr("Profile picture"))
+            .expect("grupa zdjęcia profilowego");
+        assert_eq!(profile.rows[0].action, Action::OpenAvatarPicker);
+        assert!(matches!(
+            &profile.rows[0].control,
+            Control::Avatar {
+                image: None,
+                initials,
+            } if initials == "AK"
+        ));
+        assert!(!profile
+            .rows
+            .iter()
+            .any(|row| row.action == Action::RemoveAvatar));
+
+        app.avatar = Some(Arc::new(ImageData::new(2, 2, vec![200; 2 * 2 * 4])));
+        let page_groups = groups(&app);
+        let profile = page_groups
+            .iter()
+            .find(|group| group.title == tr("Profile picture"))
+            .expect("grupa zdjęcia profilowego");
+        assert!(matches!(
+            &profile.rows[0].control,
+            Control::Avatar { image: Some(_), .. }
+        ));
+        assert!(profile
+            .rows
+            .iter()
+            .any(|row| row.action == Action::RemoveAvatar));
+    }
+
+    #[test]
+    fn appearance_page_offers_window_decoration_style() {
+        let app = app_with(Page::Appearance);
+        let page_groups = groups(&app);
+        let windows = page_groups
+            .iter()
+            .find(|group| group.title == tr("Windows"))
+            .expect("grupa Windows");
+        match &windows.rows[0].control {
+            Control::Select { .. } => {
+                assert_eq!(
+                    windows.rows[0].action,
+                    Action::OpenPicker(PickerKind::Decorations)
+                );
+            }
+            other => panic!("oczekiwano wyboru, jest {other:?}"),
+        }
     }
 
     #[test]
@@ -4049,5 +4834,148 @@ mod tests {
             assert!(content.iter().all(|group| !group.info), "{page:?}");
             assert!(info.iter().all(|group| group.info), "{page:?}");
         }
+    }
+
+    #[test]
+    fn global_search_finds_rows_across_pages() {
+        let app = app_with(Page::General);
+        let hits = search_hits(&app, &tr("Theme mode"));
+        assert!(hits.iter().any(|hit| hit.page == Page::Appearance));
+        assert!(search_hits(&app, "zzz-nie-ma").is_empty());
+    }
+
+    #[test]
+    fn global_search_results_navigate_to_the_page() {
+        let mut app = app_with(Page::General);
+        app.nav_query.set_text(&tr("Theme mode"));
+        app.search_results = search_groups(&app);
+        let groups = display_groups(&app);
+        let action = groups
+            .iter()
+            .flat_map(|group| group.rows.iter())
+            .map(|row| row.action.clone())
+            .find(|action| matches!(action, Action::SearchResult { .. }));
+        assert_eq!(
+            action,
+            Some(Action::SearchResult {
+                page: Page::Appearance,
+                info: false,
+            })
+        );
+    }
+
+    #[test]
+    fn search_folds_polish_diacritics() {
+        assert_eq!(fold("Dźwięk i Łączność"), "dzwiek i lacznosc");
+    }
+
+    #[test]
+    fn appearance_page_offers_panel_position_and_look() {
+        let app = app_with(Page::Appearance);
+        let groups = groups(&app);
+        let titles = row_titles(&groups);
+        assert!(titles.iter().any(|title| title == &tr("Position")));
+        assert!(titles.iter().any(|title| title == &tr("Panel look")));
+
+        // Obie kontrolki mają komplet akcji (cztery krawędzie, dwa wyglądy).
+        let mut positions = 0;
+        let mut looks = 0;
+        let mut trays = 0;
+        for group in &groups {
+            for row in &group.rows {
+                if let Control::Segmented { actions, .. } = &row.control {
+                    positions += actions
+                        .iter()
+                        .filter(|action| matches!(action, Action::SetPanelPosition(_)))
+                        .count();
+                    looks += actions
+                        .iter()
+                        .filter(|action| matches!(action, Action::SetPanelLook(_)))
+                        .count();
+                    trays += actions
+                        .iter()
+                        .filter(|action| matches!(action, Action::SetTrayStyle(_)))
+                        .count();
+                }
+            }
+        }
+        assert_eq!(positions, PanelPosition::ALL.len());
+        assert_eq!(looks, PanelLook::ALL.len());
+        assert_eq!(trays, TrayStyle::ALL.len());
+
+        // Obie opcje wyglądu muszą być dostępne — pływający pasek nie jest
+        // już ukryty za obietnicą przyszłej wersji.
+        let hint = groups
+            .iter()
+            .flat_map(|group| &group.rows)
+            .find(|row| row.title == tr("Panel look"))
+            .and_then(|row| row.subtitle.as_deref())
+            .unwrap_or_default();
+        assert!(!hint.contains("macOS"), "{hint}");
+        let options = groups
+            .iter()
+            .flat_map(|group| &group.rows)
+            .find_map(|row| match &row.control {
+                Control::Segmented { options, .. } if row.title == tr("Panel look") => {
+                    Some(options.clone())
+                }
+                _ => None,
+            })
+            .expect("segmented panel look");
+        assert_eq!(options.len(), PanelLook::ALL.len());
+        assert!(options.contains(&tr("Floating")));
+    }
+
+    #[test]
+    fn appearance_page_offers_font_choice_and_install() {
+        let app = app_with(Page::Appearance);
+        let groups = groups(&app);
+        let titles = row_titles(&groups);
+        assert!(titles.iter().any(|title| title == &tr("Interface font")));
+        assert!(titles.iter().any(|title| title == &tr("Install from disk")));
+
+        let actions: Vec<&Action> = groups
+            .iter()
+            .flat_map(|group| &group.rows)
+            .map(|row| &row.action)
+            .collect();
+        assert!(actions.contains(&&Action::OpenPicker(PickerKind::Font)));
+        assert!(actions.contains(&&Action::OpenPicker(PickerKind::FontFile)));
+    }
+
+    #[test]
+    fn font_picker_lists_system_default_and_families() {
+        let mut app = app_with(Page::Appearance);
+        app.font_families = vec![libluna_core::fonts::FontFamily {
+            name: "Test Sans".to_owned(),
+            regular: PathBuf::from("/tmp/TestSans-Regular.ttf"),
+            bold: None,
+        }];
+        let items = app.picker_items(PickerKind::Font);
+        assert_eq!(items[0].label, tr("System default"));
+        assert_eq!(items[0].value, "");
+        assert_eq!(items[1].label, "Test Sans");
+        assert_eq!(items[1].value, "/tmp/TestSans-Regular.ttf");
+    }
+
+    #[test]
+    fn font_file_picker_lists_only_fonts_and_folders() {
+        let dir = std::env::temp_dir().join(format!("luna-fonts-picker-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("Example.ttf"), b"x").unwrap();
+        std::fs::write(dir.join("photo.png"), b"x").unwrap();
+
+        let mut app = app_with(Page::Appearance);
+        app.font_dir = dir.clone();
+        app.font_entries = libluna_core::fonts::scan_dir(&dir);
+        let items = app.picker_items(PickerKind::FontFile);
+        assert!(items.iter().any(|item| item.label == "sub/"));
+        assert!(items.iter().any(|item| item.label == "Example.ttf"));
+        assert!(!items.iter().any(|item| item.label == "photo.png"));
+        assert!(items
+            .iter()
+            .all(|item| item.value.starts_with("dir:") || item.value.starts_with("file:")));
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

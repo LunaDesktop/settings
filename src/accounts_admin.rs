@@ -40,30 +40,20 @@ impl AccountTask {
     }
 }
 
-/// Ścieżka pomocnika: obok `luna-settings`, potem typowe katalogi instalacji.
+/// Ścieżka pomocnika: wyłącznie zaufany, root-owned katalog systemowy.
+///
+/// Nie używamy `PATH`, `current_exe()` ani `LUNA_ACCOUNTS_BIN`: pomocnik jest
+/// uruchamiany jako root przez `sudo`, więc musi być niepodmienialny przez
+/// zwykłego użytkownika.
 pub fn helper_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("LUNA_ACCOUNTS_BIN") {
-        let path = PathBuf::from(path);
-        if path.is_file() {
-            return Some(path);
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let candidate = dir.join("luna-accounts");
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    [
-        "/usr/local/bin/luna-accounts",
-        "/usr/bin/luna-accounts",
-        "/usr/lib/luna/luna-accounts",
-    ]
-    .into_iter()
-    .map(PathBuf::from)
-    .find(|path| path.is_file())
+    libluna_services::trusted::trusted_root_helper("luna-accounts")
+}
+
+/// Zaufana ścieżka `sudo` (setuid root, bez zapisu dla grupy/innych).
+fn sudo_path() -> Result<PathBuf, String> {
+    libluna_services::trusted::trusted_setuid_program("sudo").ok_or_else(|| {
+        "Brak zaufanego sudo — nie można zmienić konta bez uprawnień administratora".to_owned()
+    })
 }
 
 /// Uwierzytelnia `sudo` **osobno**, żeby pomocnik zawsze dostał tylko swoje hasło.
@@ -73,8 +63,10 @@ pub fn helper_path() -> Option<PathBuf> {
 /// administratora) trafiłaby do pomocnika jako hasło konta. Dlatego najpierw
 /// robimy `sudo -v`, a potem uruchamiamy pomocnika przez `sudo -n`.
 fn authenticate(admin_password: &str) -> Result<(), String> {
-    let mut child = Command::new("sudo")
+    let sudo = sudo_path()?;
+    let mut child = Command::new(sudo)
         .args(["-S", "-p", "", "-v"])
+        .env("PATH", libluna_services::trusted::SAFE_PATH)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -119,10 +111,12 @@ pub fn run_with_password(
     })?;
     authenticate(admin_password)?;
 
-    let mut child = Command::new("sudo")
+    let sudo = sudo_path()?;
+    let mut child = Command::new(sudo)
         .arg("-n")
         .arg("-p")
         .arg("")
+        .env("PATH", libluna_services::trusted::SAFE_PATH)
         .arg("--")
         .arg(&helper)
         .args(task.helper_args())

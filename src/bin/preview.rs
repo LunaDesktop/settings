@@ -4,20 +4,23 @@
 //! `cargo run -p luna-settings --bin preview`
 //! → `docs/images/luna-settings-*.png`.
 
+use std::cell::RefCell;
 use std::error::Error;
+use std::rc::Rc;
+use std::sync::Arc;
 
 use libluna_core::{
     Color, DisplaySettings, OutputMode, Size, Theme, ThemePreference, ThemeSettings,
 };
-use libluna_render::{Scene, SoftwareRenderer, TextEngine};
+use libluna_render::{ImageData, Scene, SoftwareRenderer, TextEngine};
 use luna::equalizer::AudioStatus;
 use luna::network::{
     Connectivity, Device, DeviceKind, DeviceState, Ipv4Method, KnownWifi, Security, Snapshot,
     WifiNetwork, WiredConfig,
 };
 use luna::system::BatteryStatus;
-use luna_settings::app::{AccountField, AccountMode, SettingsApp};
-use luna_settings::pages::{Monitor, Page, PickerKind};
+use luna_settings::app::{AccountField, AccountMode, AvatarEditor, SettingsApp};
+use luna_settings::pages::{Monitor, Page, PickerKind, StorageInfo};
 use luna_settings::ui;
 
 const W: u32 = 1080;
@@ -39,13 +42,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         "LUNA_ACCESSIBILITY_CONF",
         "/nonexistent/luna-accessibility.conf",
     );
+    // Dekoracje okien: podglądy mają być niezależne od osobistego `window.conf`.
+    std::env::set_var("LUNA_WINDOW_CONF", "/nonexistent/luna-window.conf");
     let icons = libluna_core::IconSettings::load();
-    libluna_core::icons::set_active_icon_set(icons.external);
+    libluna_core::icons::set_active_icon_set(icons.effective_external());
     libluna_core::icons::set_active_icon_theme(icons.theme);
     let theme = Theme::dark();
     let text = TextEngine::system();
     let settings = ThemeSettings::load();
-    let mut app = SettingsApp::new(&settings);
+    let mut runtime = luna_settings::i18n::new("pl");
+    runtime.reload_catalogs();
+    let i18n = Rc::new(RefCell::new(runtime));
+    let mut app = SettingsApp::with_i18n(&settings, Rc::clone(&i18n));
     app.demo = true;
     app.system_ready = true;
     app.volume = Some((65, false));
@@ -450,6 +458,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     app.shortcuts = libluna_core::ShortcutSettings::default();
 
     for (name, page) in [
+        ("general", Page::General),
         ("appearance", Page::Appearance),
         ("notifications", Page::Notifications),
         ("language", Page::Language),
@@ -466,6 +475,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("displays", Page::Displays),
         ("sound", Page::Sound),
         ("power", Page::Power),
+        ("storage", Page::Storage),
         ("printers", Page::Printers),
         ("system", Page::System),
         ("about", Page::About),
@@ -474,6 +484,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         if page == Page::Network {
             // Monitor sieci w tle czytą prawdziwe dane — do zrzutów używamy demo.
             app.network = demo_network.clone();
+        }
+        if page == Page::Storage {
+            app.storage = Some(StorageInfo {
+                total: 511_572_250_624,
+                used: 34_962_014_208,
+                avail: 473_476_956_160,
+                ram_total: 16_303_336 * 1024,
+                ram_available: 11_502_304 * 1024,
+            });
         }
         if page == Page::Sound {
             app.audio = demo_audio.clone();
@@ -488,6 +507,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             // Strona odświeża monitory z /sys; zrzut ma pokazywać układ demo.
             app.monitors = demo_monitors.clone();
             app.selected_monitor = 1;
+        }
+        if page == Page::Users {
+            // Demo zdjęcie profilowe — zrzut pokazuje okrągły awatar zamiast inicjałów.
+            app.avatar = Some(demo_avatar());
         }
 
         let mut scene = Scene::new();
@@ -506,6 +529,69 @@ fn main() -> Result<(), Box<dyn Error>> {
         std::fs::write(&path, png)?;
         println!("saved {path} ({W}x{H})");
     }
+
+    // Wyszukiwarka stron w sidebarze.
+    app.go_to(Page::General);
+    let query: String = i18n
+        .borrow()
+        .tr(Page::Sound.title_key())
+        .chars()
+        .take(3)
+        .collect();
+    app.nav_query.set_text(&query);
+    app.nav_query.set_focused(true);
+    app.rebuild_nav();
+    let mut scene = Scene::new();
+    ui::paint(
+        &app,
+        &mut scene,
+        Size::new(W as f64, H as f64),
+        &theme,
+        &text,
+    );
+    let mut renderer = SoftwareRenderer::new(W, H);
+    renderer.draw(&scene, 1.0, Color::from_rgba8(0x1a, 0x1d, 0x27, 0xff));
+    let png = renderer.encode_png().ok_or("failed to encode PNG")?;
+    std::fs::write("docs/images/luna-settings-search.png", png)?;
+    println!("saved docs/images/luna-settings-search.png ({W}x{H})");
+    app.nav_query.clear();
+    app.nav_query.set_focused(false);
+    app.rebuild_nav();
+
+    // Picker dekoracji okien (lista z podglądami).
+    app.open_picker(PickerKind::Decorations);
+    let mut scene = Scene::new();
+    ui::paint(
+        &app,
+        &mut scene,
+        Size::new(W as f64, H as f64),
+        &theme,
+        &text,
+    );
+    let mut renderer = SoftwareRenderer::new(W, H);
+    renderer.draw(&scene, 1.0, Color::from_rgba8(0x1a, 0x1d, 0x27, 0xff));
+    let png = renderer.encode_png().ok_or("failed to encode PNG")?;
+    std::fs::write("docs/images/luna-settings-decorations.png", png)?;
+    println!("saved docs/images/luna-settings-decorations.png ({W}x{H})");
+    app.picker = None;
+
+    // Kadrowanie zdjęcia profilowego (okrągły podgląd).
+    app.go_to(Page::Users);
+    app.avatar_editor = Some(AvatarEditor::new("patryk".to_owned(), demo_avatar()));
+    let mut scene = Scene::new();
+    ui::paint(
+        &app,
+        &mut scene,
+        Size::new(W as f64, H as f64),
+        &theme,
+        &text,
+    );
+    let mut renderer = SoftwareRenderer::new(W, H);
+    renderer.draw(&scene, 1.0, Color::from_rgba8(0x1a, 0x1d, 0x27, 0xff));
+    let png = renderer.encode_png().ok_or("failed to encode PNG")?;
+    std::fs::write("docs/images/luna-settings-avatar-crop.png", png)?;
+    println!("saved docs/images/luna-settings-avatar-crop.png ({W}x{H})");
+    app.avatar_editor = None;
 
     // Nagrywanie skrótu (modal „Naciśnij kombinację”).
     app.go_to(Page::Shortcuts);
@@ -782,4 +868,33 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("saved docs/images/luna-settings-account-form.png ({W}x{H})");
 
     Ok(())
+}
+
+/// Przykładowe zdjęcie profilowe (gradient nieba, słońce i wzgórza).
+fn demo_avatar() -> Arc<ImageData> {
+    let n = 320u32;
+    let mut rgba = Vec::with_capacity((n * n * 4) as usize);
+    for y in 0..n {
+        for x in 0..n {
+            let fx = x as f32 / n as f32;
+            let fy = y as f32 / n as f32;
+            let mut r = 70.0 + 110.0 * fy;
+            let mut g = 120.0 + 80.0 * fy;
+            let mut b = 200.0 + 40.0 * fy;
+            let dx = fx - 0.68;
+            let dy = fy - 0.30;
+            if (dx * dx + dy * dy).sqrt() < 0.13 {
+                r = 255.0;
+                g = 230.0;
+                b = 160.0;
+            }
+            if fy > 0.62 + 0.10 * (fx * 6.0).sin() {
+                r = 40.0 + 30.0 * fy;
+                g = 90.0 + 40.0 * fx;
+                b = 60.0;
+            }
+            rgba.extend_from_slice(&[r as u8, g as u8, b as u8, 255]);
+        }
+    }
+    Arc::new(ImageData::new(n, n, rgba))
 }

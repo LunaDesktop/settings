@@ -9,18 +9,20 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use libluna_core::style::weight;
-use libluna_core::{ButtonState, Color, Event, IconTheme, Point, PointerButton, Rect, Size, Theme};
-use libluna_i18n::tr;
+use libluna_core::{
+    ButtonState, Color, DecorationsStyle, Event, IconTheme, Point, PointerButton, Rect, Size, Theme,
+};
 use libluna_render::wallpaper::decode_png;
-use libluna_render::{ImageData, Scene, TextEngine};
+use libluna_render::{ImageData, Scene, TextLayout};
 use libluna_widgets::{
-    clipboard_command, hover_fill, paint_icon, ActionRow, Button, ButtonVariant, CheckButton,
-    ControlsSide, Entry, HeaderBar, IconName, PaintCtx, PreferencesGroup, PreferencesPage, Slider,
-    Switch, TextClipboardCommand, TitleAlign, ViewSwitcher, WindowControl,
+    clipboard_command, hover_fill, paint_icon, paint_icon_themed, ActionRow, Avatar, Button,
+    ButtonVariant, CheckButton, ControlsSide, Entry, HeaderBar, IconName, PaintCtx,
+    PreferencesGroup, PreferencesPage, ScrollDrag, Slider, Switch, TextClipboardCommand,
+    TitleAlign, ViewSwitcher, WindowControl,
 };
 
-use crate::app::{AccountField, AccountForm, SettingsApp, TextPasteTarget};
-use crate::app::{WallpaperPicker, WallpaperTarget};
+use crate::app::{parent_page, WallpaperPicker, WallpaperTarget};
+use crate::app::{AccountField, AccountForm, AdminPurpose, SettingsApp, TextPasteTarget};
 use crate::pages::{self, AccentTarget, Action, Control, Group, Page, SliderKind};
 
 /// Wysokość wiersza ustawień (spójna dla rysowania i trafień).
@@ -32,13 +34,9 @@ fn row_height(theme: &Theme) -> f64 {
     (ROW_H * factor).round()
 }
 /// Przewinięcie za jeden „ząbek” kółka.
-const SCROLL_STEP: f64 = 64.0;
-/// Jeden „ząbek” kółka w jednostkach powierzchni (spójne z `selene::seat::WHEEL_STEP_PX`).
-/// Dzięki temu rolka przewija o stały krok także wtedy, gdy Selene wysyła delty
-/// w pikselach (jeden ząbek = [`SCROLL_UNIT`] px), a nie ±1.
-const SCROLL_UNIT: f64 = 20.0;
+
 /// Szerokość sidebara.
-const SIDEBAR_W: f64 = 236.0;
+const SIDEBAR_W: f64 = 256.0;
 
 /// Miniatury tapet (dekodowane raz, przycięte do 16:9).
 static THUMBS: OnceLock<Mutex<HashMap<PathBuf, Option<Arc<ImageData>>>>> = OnceLock::new();
@@ -116,6 +114,34 @@ fn paint_wallpaper_control(
             Rect::from_xywh(badge.x() + 3.0, badge.y() + 3.0, 10.0, 10.0),
             theme.colors.accent_fg,
         );
+    }
+}
+
+/// Okrągłe zdjęcie profilowe (albo inicjały).
+fn paint_avatar_control(
+    ctx: &mut PaintCtx,
+    rect: Rect,
+    image: Option<&Arc<ImageData>>,
+    initials: &str,
+    theme: &Theme,
+) {
+    let radius = rect.width().min(rect.height()) / 2.0;
+    match image {
+        Some(image) => {
+            ctx.scene
+                .fill_circle(rect.center(), radius, theme.colors.shade);
+            ctx.scene.push_clip_rounded(rect, radius);
+            let iw = image.width.max(1) as f64;
+            let ih = image.height.max(1) as f64;
+            let scale = (rect.width() / iw).max(rect.height() / ih);
+            let (w, h) = (iw * scale, ih * scale);
+            let dest = Rect::from_xywh(rect.center().x - w / 2.0, rect.center().y - h / 2.0, w, h);
+            ctx.scene.image(dest, image.clone());
+            ctx.scene.pop_clip();
+            ctx.scene
+                .stroke_rounded_rect(rect, radius, 1.0, theme.colors.border);
+        }
+        None => Avatar::new(initials).paint(ctx, rect),
     }
 }
 
@@ -253,8 +279,8 @@ fn paint_displays_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
         .stroke_rounded_rect(hero, theme.radius.large, 1.0, theme.colors.border);
     let hint = format!(
         "{} · {}",
-        tr("Monitor layout"),
-        tr("Drag screens to change the arrangement")
+        app.tr("Monitor layout"),
+        app.tr("Drag screens to change the arrangement")
     );
     ctx.label_left(
         hero.x() + 16.0,
@@ -296,6 +322,40 @@ fn paint_displays_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
 
         let name_size = theme.typography.body.size;
         let caption = theme.typography.caption.size;
+        // Ikona monitora nad tekstem — kafelek od razu czyta się jako ekran.
+        // Rysujemy ją tylko wtedy, gdy zostaje dość miejsca na nazwę i tryb.
+        //
+        // A monitor icon above the text makes each tile read as a screen. It is
+        // drawn only when there is enough room left for the name and the mode.
+        let icon_size = (rect.height() * 0.26)
+            .clamp(16.0, 30.0)
+            .min((rect.width() - 16.0).max(0.0));
+        let show_icon =
+            icon_size >= 16.0 && rect.height() >= icon_size + name_size + caption + 30.0;
+        let text_color = if tile.selected {
+            theme.colors.accent
+        } else {
+            theme.colors.text
+        };
+        let (name_y, detail_y) = if show_icon {
+            let gap = 6.0;
+            let block_h = icon_size + gap + name_size + 6.0 + caption;
+            let top = rect.center().y - block_h / 2.0;
+            paint_icon(
+                ctx,
+                IconName::Monitor,
+                Rect::from_xywh(rect.center().x - icon_size / 2.0, top, icon_size, icon_size),
+                if tile.selected {
+                    theme.colors.accent
+                } else {
+                    theme.colors.text.scale_alpha(0.85)
+                },
+            );
+            let name_y = top + icon_size + gap + name_size / 2.0;
+            (name_y, name_y + name_size / 2.0 + 6.0 + caption / 2.0)
+        } else {
+            (rect.center().y - 8.0, rect.center().y + 12.0)
+        };
         let name = fit_text(
             &tile.name,
             rect.width() - 12.0,
@@ -305,15 +365,11 @@ fn paint_displays_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
         );
         ctx.label_center(
             rect.center().x,
-            rect.center().y - 8.0,
+            name_y,
             &name,
             name_size,
             weight::MEDIUM,
-            if tile.selected {
-                theme.colors.accent
-            } else {
-                theme.colors.text
-            },
+            text_color,
         );
         let detail = format!("{} × {}", tile.width.max(1), tile.height.max(1));
         let detail = fit_text(
@@ -325,7 +381,7 @@ fn paint_displays_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
         );
         ctx.label_center(
             rect.center().x,
-            rect.center().y + 12.0,
+            detail_y,
             &detail,
             caption,
             weight::NORMAL,
@@ -408,6 +464,8 @@ fn paint_theme_preview(
 pub struct Layout {
     pub header: Rect,
     pub sidebar: Rect,
+    /// Pole wyszukiwania stron u góry sidebara.
+    pub search: Rect,
     pub nav: Rect,
     pub content: Rect,
     pub title: Rect,
@@ -423,11 +481,19 @@ pub fn layout(size: Size, theme: &Theme) -> Layout {
         sidebar_w,
         (size.height - header.height()).max(0.0),
     );
+    let pad = 8.0;
+    let search = Rect::from_xywh(
+        sidebar.x() + pad,
+        sidebar.y() + pad,
+        (sidebar.width() - 2.0 * pad).max(0.0),
+        32.0,
+    );
+    let nav_top = search.bottom() + 6.0;
     let nav = Rect::from_xywh(
-        sidebar.x() + 8.0,
-        sidebar.y() + 8.0,
-        (sidebar.width() - 16.0).max(0.0),
-        (sidebar.height() - 40.0).max(0.0),
+        sidebar.x() + pad,
+        nav_top,
+        (sidebar.width() - 2.0 * pad).max(0.0),
+        (sidebar.bottom() - 40.0 - nav_top).max(0.0),
     );
     let content = Rect::from_xywh(
         sidebar.right(),
@@ -438,9 +504,9 @@ pub fn layout(size: Size, theme: &Theme) -> Layout {
     let pad = 32.0_f64.min((content.width() * 0.08).max(16.0));
     let title = Rect::from_xywh(
         content.x() + pad,
-        content.y() + 20.0,
+        content.y() + 8.0,
         (content.width() - 2.0 * pad).max(0.0),
-        52.0,
+        28.0,
     );
     let viewport = Rect::from_xywh(
         title.x(),
@@ -451,6 +517,7 @@ pub fn layout(size: Size, theme: &Theme) -> Layout {
     Layout {
         header,
         sidebar,
+        search,
         nav,
         content,
         title,
@@ -509,8 +576,20 @@ fn info_button_rect(lay: &Layout, theme: &Theme) -> Rect {
     )
 }
 
+/// Prostokąt przycisku „wstecz” po lewej stronie nagłówka podstrony.
+fn back_button_rect(lay: &Layout) -> Rect {
+    let size = 28.0;
+    Rect::from_xywh(lay.title.x(), lay.title.center().y - size / 2.0, size, size)
+}
+
 /// Rysuje całą klatkę.
-pub fn paint(app: &SettingsApp, scene: &mut Scene, size: Size, theme: &Theme, text: &TextEngine) {
+pub fn paint(
+    app: &SettingsApp,
+    scene: &mut Scene,
+    size: Size,
+    theme: &Theme,
+    text: &dyn TextLayout,
+) {
     let lay = layout(size, theme);
     let mut ctx = PaintCtx::new(scene, theme, text);
 
@@ -527,10 +606,21 @@ pub fn paint(app: &SettingsApp, scene: &mut Scene, size: Size, theme: &Theme, te
         ),
         theme.colors.border,
     );
+    // Wyszukiwarka stron (filtr listy w sidebarze).
+    let mut search = app.nav_query.clone();
+    search.set_hover_clear(
+        app.pointer
+            .is_some_and(|p| app.nav_query.clear_at(lay.search, theme, p)),
+    );
+    search.paint(&mut ctx, lay.search);
     ctx.label_left(
         lay.sidebar.x() + 16.0,
         lay.sidebar.bottom() - 14.0,
-        &format!("Luna {}", env!("CARGO_PKG_VERSION")),
+        &format!(
+            "Luna {} — {}",
+            libluna_core::VERSION,
+            libluna_core::CODENAME
+        ),
         theme.typography.caption.size,
         weight::NORMAL,
         theme.colors.dim_text,
@@ -560,7 +650,9 @@ pub fn paint(app: &SettingsApp, scene: &mut Scene, size: Size, theme: &Theme, te
         theme.colors.text
     };
     let icon_size = (info_rect.width() * 0.72).round();
-    paint_icon(
+    // Przycisk w nagłówku jest częścią paska okna — rysujemy go monochromatycznie
+    // jak kontrolki okna, a nie pastelową ikoną „Info”.
+    paint_icon_themed(
         &mut ctx,
         IconName::Info,
         Rect::from_xywh(
@@ -570,6 +662,7 @@ pub fn paint(app: &SettingsApp, scene: &mut Scene, size: Size, theme: &Theme, te
             icon_size,
         ),
         info_color,
+        IconTheme::Monochrome,
     );
 
     // Nawigacja.
@@ -596,35 +689,20 @@ pub fn paint(app: &SettingsApp, scene: &mut Scene, size: Size, theme: &Theme, te
         );
     }
 
-    // Nagłówek strony.
-    let icon = Rect::from_xywh(lay.title.x(), lay.title.y() + 9.0, 22.0, 22.0);
-    let page_icon_color = if app.icons.theme.is_monochrome() {
-        theme.colors.text
-    } else {
-        theme.colors.accent
-    };
-    paint_icon(&mut ctx, app.page.icon(), icon, page_icon_color);
-    let page_title = tr(app.page.title_key());
-    let page_subtitle = tr(app.page.subtitle_key());
-    ctx.label_left(
-        lay.title.x() + 32.0,
-        lay.title.y() + 20.0,
-        &page_title,
-        theme.typography.heading.size,
-        weight::BOLD,
-        theme.colors.text,
-    );
-    ctx.label_left(
-        lay.title.x() + 32.0,
-        lay.title.y() + 42.0,
-        &page_subtitle,
-        theme.typography.caption.size,
-        weight::NORMAL,
-        theme.colors.dim_text,
-    );
+    // Podstrony zachowują przycisk powrotu; tytuł strony jest już widoczny
+    // w nagłówku okna i nawigacji, więc nie powtarzamy go nad ustawieniami.
+    if parent_page(app.page).is_some() {
+        let back = back_button_rect(&lay);
+        if app.back_hover {
+            ctx.scene
+                .fill_rounded_rect(back, theme.radius.small, theme.colors.shade);
+        }
+        let chevron = Rect::from_xywh(back.center().x - 7.0, back.center().y - 7.0, 14.0, 14.0);
+        paint_icon(&mut ctx, IconName::ChevronLeft, chevron, theme.colors.text);
+    }
 
-    // Zawartość strony.
-    let groups = pages::content_groups(app);
+    // Zawartość strony albo wyniki globalnego wyszukiwania.
+    let groups = pages::display_groups(app);
     let page = preferences_page(&groups);
     let row_h = row_height(theme);
     let viewport = content_viewport(app, lay.viewport);
@@ -686,6 +764,9 @@ pub fn paint(app: &SettingsApp, scene: &mut Scene, size: Size, theme: &Theme, te
     if app.account_form.is_some() {
         paint_account(app, &mut ctx, size);
     }
+    if app.avatar_editor.is_some() {
+        paint_avatar_editor(app, &mut ctx, size);
+    }
     if app.shortcut_record.is_some() {
         paint_shortcut_record(app, &mut ctx, size);
     }
@@ -708,7 +789,8 @@ fn row_is_clickable(row: &pages::Row) -> bool {
         Control::Select { .. }
         | Control::Switch(_)
         | Control::Check(_)
-        | Control::Wallpaper { .. } => true,
+        | Control::Wallpaper { .. }
+        | Control::Avatar { .. } => true,
         _ => false,
     }
 }
@@ -913,6 +995,17 @@ fn paint_row(
                 );
             }
         }
+        Control::Avatar { image, initials } => {
+            paint_avatar_control(ctx, control, image.as_ref(), initials, &theme);
+            if control_hovered {
+                ctx.scene.stroke_rounded_rect(
+                    control,
+                    control.width() / 2.0,
+                    2.0,
+                    theme.colors.accent,
+                );
+            }
+        }
         Control::Button { label, suggested } => {
             let mut button = Button::new(label.clone()).variant(if *suggested {
                 ButtonVariant::Suggested
@@ -942,7 +1035,7 @@ fn paint_row(
     }
 }
 
-fn fit_text(text: &str, max_w: f64, size: f64, weight: u16, engine: &TextEngine) -> String {
+fn fit_text(text: &str, max_w: f64, size: f64, weight: u16, engine: &dyn TextLayout) -> String {
     if max_w <= 0.0 || engine.measure(text, size, weight).width <= max_w {
         return text.to_owned();
     }
@@ -961,7 +1054,7 @@ fn fit_text(text: &str, max_w: f64, size: f64, weight: u16, engine: &TextEngine)
     out
 }
 
-fn control_width(control: &Control, theme: &Theme, text: &TextEngine) -> f64 {
+fn control_width(control: &Control, theme: &Theme, text: &dyn TextLayout) -> f64 {
     match control {
         Control::None => 0.0,
         Control::Value(value) => {
@@ -993,6 +1086,7 @@ fn control_width(control: &Control, theme: &Theme, text: &TextEngine) -> f64 {
         }
         Control::ThemePreview { .. } => 248.0,
         Control::Wallpaper { .. } => 96.0,
+        Control::Avatar { .. } => 48.0,
         Control::Button { label, .. } => Button::new(label.clone()).width(text, theme),
         Control::Buttons { labels, .. } => {
             const GAP: f64 = 8.0;
@@ -1006,7 +1100,7 @@ fn control_width(control: &Control, theme: &Theme, text: &TextEngine) -> f64 {
 }
 
 /// Prostokąty kolejnych przycisków w wierszu `Control::Buttons` (od lewej do prawej).
-fn buttons_rects(labels: &[String], area: Rect, theme: &Theme, text: &TextEngine) -> Vec<Rect> {
+fn buttons_rects(labels: &[String], area: Rect, theme: &Theme, text: &dyn TextLayout) -> Vec<Rect> {
     const GAP: f64 = 8.0;
     let mut rects = Vec::with_capacity(labels.len());
     let mut right = area.right();
@@ -1022,7 +1116,7 @@ fn buttons_rects(labels: &[String], area: Rect, theme: &Theme, text: &TextEngine
     rects
 }
 
-fn control_rect(control: &Control, rect: Rect, theme: &Theme, text: &TextEngine) -> Rect {
+fn control_rect(control: &Control, rect: Rect, theme: &Theme, text: &dyn TextLayout) -> Rect {
     let width = control_width(control, theme, text);
     let suffix = Rect::from_xywh(
         rect.right() - theme.metrics.row.pad_x - width,
@@ -1099,6 +1193,15 @@ fn control_rect(control: &Control, rect: Rect, theme: &Theme, text: &TextEngine)
             width,
             54.0,
         ),
+        Control::Avatar { .. } => {
+            let size = 44.0;
+            Rect::from_xywh(
+                suffix.right() - size,
+                suffix.center().y - size / 2.0,
+                size,
+                size,
+            )
+        }
         Control::None | Control::Value(_) => suffix,
     }
 }
@@ -1133,7 +1236,7 @@ fn row_hits<'a>(
     groups: &'a [Group],
     viewport: Rect,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     offset: f64,
 ) -> Vec<RowHit<'a>> {
     let page = preferences_page(groups);
@@ -1170,7 +1273,7 @@ pub fn handle_events(
     events: &[Event],
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     apply_paste(app, events);
     // Nagrywanie skrótu przechwytuje klawisze przed wszystkim innym.
@@ -1179,6 +1282,10 @@ pub fn handle_events(
         return;
     }
     // Modalny formularz/picker/edytor przechwytuje wejście — pod spodem nic nie reaguje.
+    if app.avatar_editor.is_some() {
+        handle_avatar_events(app, events, size, theme);
+        return;
+    }
     if app.admin.is_some() {
         handle_admin_events(app, events, size, theme);
         return;
@@ -1218,11 +1325,12 @@ pub fn handle_events(
         reveal_nav(app, &lay, theme);
     }
     let header_bar = HeaderBar::new().controls(ControlsSide::Right);
-    let groups = pages::content_groups(app);
+    let groups = pages::display_groups(app);
     let page = preferences_page(&groups);
-    app.scroll
-        .set_content_height(page.content_height(row_height(theme), theme));
-    app.scroll.set_offset(app.scroll.offset(), lay.viewport);
+    app.scroll.configure(
+        content_viewport(app, lay.viewport),
+        page.content_height(row_height(theme), theme),
+    );
 
     for event in events {
         match event {
@@ -1232,7 +1340,12 @@ pub fn handle_events(
                 }
                 app.hover_control = header_bar.control_at(lay.header, theme, *position);
                 app.info_hover = info_button_rect(&lay, theme).contains(*position);
+                app.back_hover =
+                    parent_page(app.page).is_some() && back_button_rect(&lay).contains(*position);
                 app.pointer = Some(*position);
+                if matches!(app.scroll.handle_pointer(event, theme), ScrollDrag::Moved) {
+                    continue;
+                }
                 let nav_rect = nav_content(app, &lay);
                 app.nav.hover_at(nav_rect, Some(*position), theme);
                 if let Some((kind, track)) = app.drag {
@@ -1252,16 +1365,33 @@ pub fn handle_events(
             Event::PointerLeave => {
                 app.hover_control = None;
                 app.info_hover = false;
+                app.back_hover = false;
                 app.pointer = None;
                 let nav_rect = nav_content(app, &lay);
                 app.nav.hover_at(nav_rect, None, theme);
                 app.drag = None;
+                app.scroll.release();
             }
             Event::PointerButton(button) if button.state == ButtonState::Pressed => {
                 if button.button != PointerButton::Left {
                     continue;
                 }
                 let p = button.position;
+                // Klik poza wyszukiwarką odbiera jej fokus; klik w pole go przywraca.
+                if lay.search.contains(p) {
+                    app.nav_query.set_focused(true);
+                    if app.nav_query.clear_at(lay.search, theme, p) {
+                        app.nav_query.clear();
+                        app.rebuild_nav();
+                        app.reset_scroll();
+                    }
+                    continue;
+                }
+                app.nav_query.set_focused(false);
+                if parent_page(app.page).is_some() && back_button_rect(&lay).contains(p) {
+                    app.on_action(Action::Back);
+                    continue;
+                }
                 if let Some(control) = header_bar.control_at(lay.header, theme, p) {
                     match control {
                         WindowControl::Minimize => app.pending.minimize = true,
@@ -1290,12 +1420,24 @@ pub fn handle_events(
                             .selected()
                             .and_then(|index| app.nav_pages.get(index).copied().flatten())
                         {
+                            // Wybór strony z sidebara kończy tryb wyszukiwania.
+                            if !app.nav_query.text().trim().is_empty() {
+                                app.nav_query.clear();
+                                app.nav_query.set_focused(false);
+                                app.rebuild_nav();
+                            }
                             app.go_to(page);
                         }
                     }
                     continue;
                 }
                 if !lay.viewport.contains(p) {
+                    continue;
+                }
+                if matches!(
+                    app.scroll.handle_pointer(event, theme),
+                    ScrollDrag::Captured
+                ) {
                     continue;
                 }
                 if let Some(hero) = displays_hero_rect(app, lay.viewport) {
@@ -1321,20 +1463,76 @@ pub fn handle_events(
             }
             Event::PointerButton(button) if button.state == ButtonState::Released => {
                 if button.button == PointerButton::Left {
+                    app.scroll.handle_pointer(event, theme);
                     app.drag = None;
                     app.end_monitor_drag();
                 }
             }
+            Event::Key(key) if key.state == ButtonState::Pressed => {
+                if app.nav_query.is_focused() {
+                    let clipboard = clipboard_command(&mut app.nav_query, key);
+                    if let Some(cmd) = clipboard {
+                        apply_text_clipboard(app, cmd, TextPasteTarget::NavQuery);
+                        continue;
+                    }
+                    let mut changed = false;
+                    match key.keysym {
+                        0xff08 => {
+                            app.nav_query.backspace();
+                            changed = true;
+                        }
+                        0xffff => {
+                            app.nav_query.delete_forward();
+                            changed = true;
+                        }
+                        0xff1b => {
+                            app.nav_query.clear();
+                            app.nav_query.set_focused(false);
+                            changed = true;
+                        }
+                        0xff51 => app.nav_query.move_left(),
+                        0xff53 => app.nav_query.move_right(),
+                        0xff50 => app.nav_query.home(),
+                        0xff57 => app.nav_query.end(),
+                        0x61 if key.modifiers.ctrl => app.nav_query.select_all(),
+                        _ => {
+                            // Platforma libLuny dostarcza wpisane znaki w `KeyEvent.text`
+                            // (analogicznie do pól wyboru i formularzy).
+                            if !key.modifiers.ctrl {
+                                if let Some(text) = &key.text {
+                                    app.nav_query.insert_str(text);
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    if changed {
+                        app.rebuild_nav();
+                        app.reset_scroll();
+                    }
+                    continue;
+                }
+                // Ctrl+F przenosi fokus do wyszukiwarki.
+                if key.modifiers.ctrl && (key.keysym == 0x66 || key.keysym == 0x46) {
+                    app.nav_query.set_focused(true);
+                    app.nav_query.select_all();
+                    continue;
+                }
+            }
+            Event::Text(text) if app.nav_query.is_focused() => {
+                app.nav_query.insert_str(text);
+                app.rebuild_nav();
+                app.reset_scroll();
+                continue;
+            }
             Event::Scroll(scroll) if lay.nav.contains(scroll.position) => {
                 let max = (app.nav.height(theme) - lay.nav.height()).max(0.0);
-                app.nav_scroll = (app.nav_scroll + scroll.dy / SCROLL_UNIT * 26.0).clamp(0.0, max);
+                app.nav_scroll = (app.nav_scroll + scroll.notches_y() * 26.0).clamp(0.0, max);
             }
             Event::Scroll(scroll)
                 if content_viewport(app, lay.viewport).contains(scroll.position) =>
             {
-                let content = content_viewport(app, lay.viewport);
-                app.scroll
-                    .on_scroll(scroll.dy / SCROLL_UNIT * SCROLL_STEP, content);
+                app.scroll.handle_wheel(event);
             }
             Event::Scroll(_) => {}
             _ => {}
@@ -1353,6 +1551,11 @@ fn apply_paste(app: &mut SettingsApp, events: &[Event]) {
         };
         match target {
             TextPasteTarget::PickerQuery => picker_insert(app, text),
+            TextPasteTarget::NavQuery => {
+                app.nav_query.insert_str(&text);
+                app.rebuild_nav();
+                app.reset_scroll();
+            }
             TextPasteTarget::EditorEntry => editor_insert(app, text),
             TextPasteTarget::AdminPassword => admin_insert(app, text),
             TextPasteTarget::WifiPassword => wifi_insert(app, text),
@@ -1376,7 +1579,13 @@ fn apply_text_clipboard(app: &mut SettingsApp, cmd: TextClipboardCommand, target
     }
 }
 
-fn handle_click(app: &mut SettingsApp, hit: RowHit, p: Point, theme: &Theme, text: &TextEngine) {
+fn handle_click(
+    app: &mut SettingsApp,
+    hit: RowHit,
+    p: Point,
+    theme: &Theme,
+    text: &dyn TextLayout,
+) {
     match &hit.row.control {
         Control::None | Control::Value(_) => {
             if hit.row.action != Action::None && hit.rect.contains(p) {
@@ -1442,6 +1651,11 @@ fn handle_click(app: &mut SettingsApp, hit: RowHit, p: Point, theme: &Theme, tex
             }
         }
         Control::Wallpaper { .. } => {
+            if hit.rect.contains(p) || hit.control.contains(p) {
+                app.on_action(hit.row.action.clone());
+            }
+        }
+        Control::Avatar { .. } => {
             if hit.rect.contains(p) || hit.control.contains(p) {
                 app.on_action(hit.row.action.clone());
             }
@@ -1590,7 +1804,7 @@ fn handle_picker_events(app: &mut SettingsApp, events: &[Event], size: Size, the
             }
             Event::Scroll(scroll) if lay.list.contains(scroll.position) => {
                 let max = picker_max_scroll(app, &lay);
-                let step = scroll.dy / SCROLL_UNIT * PICKER_ROW_H * 2.0;
+                let step = scroll.notches_y() * PICKER_ROW_H * 2.0;
                 if let Some(picker) = &mut app.picker {
                     picker.scroll = (picker.scroll + step).clamp(0.0, max);
                 }
@@ -1652,14 +1866,22 @@ fn paint_picker(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
         .stroke_rounded_rect(lay.card, theme.radius.large, 1.0, theme.colors.border);
 
     let title = match picker.kind {
-        pages::PickerKind::Language => tr("Interface language"),
-        pages::PickerKind::Locale => tr("Region and formats"),
-        pages::PickerKind::Timezone => tr("Time zone"),
-        pages::PickerKind::IconSet => tr("External icon set"),
-        pages::PickerKind::Resolution => tr("Resolution"),
-        pages::PickerKind::Refresh => tr("Refresh rate"),
-        pages::PickerKind::ColorProfile => tr("Color profile"),
-        pages::PickerKind::DefaultApp => tr("Default application"),
+        pages::PickerKind::Language => app.tr("Interface language"),
+        pages::PickerKind::Locale => app.tr("Region and formats"),
+        pages::PickerKind::Timezone => app.tr("Time zone"),
+        pages::PickerKind::IconSet => app.tr("External icon set"),
+        pages::PickerKind::Resolution => app.tr("Resolution"),
+        pages::PickerKind::Refresh => app.tr("Refresh rate"),
+        pages::PickerKind::Scale => app.tr("Scale"),
+        pages::PickerKind::ColorProfile => app.tr("Color profile"),
+        pages::PickerKind::DefaultApp => app.tr("Default application"),
+        pages::PickerKind::Style => app.tr("Style"),
+        pages::PickerKind::Font => app.tr("Interface font"),
+        pages::PickerKind::MonoFont => app.tr("Monospace font"),
+        pages::PickerKind::CursorTheme => app.tr("Cursor theme"),
+        pages::PickerKind::CursorSize => app.tr("Cursor size"),
+        pages::PickerKind::FontFile => app.tr("Install font from disk"),
+        pages::PickerKind::Decorations => app.tr("Window decorations"),
     };
     ctx.label_left(
         lay.title.x(),
@@ -1679,7 +1901,7 @@ fn paint_picker(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
         ctx.label_center(
             lay.list.center().x,
             lay.list.center().y,
-            &tr("No results"),
+            &app.tr("No results"),
             theme.typography.body.size,
             weight::NORMAL,
             theme.colors.dim_text,
@@ -1720,6 +1942,11 @@ fn paint_picker(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
                 weight::NORMAL,
                 theme.colors.text,
             );
+            if picker.kind == pages::PickerKind::Decorations {
+                let swatch = Rect::from_xywh(row.right() - 94.0, row.center().y - 11.0, 56.0, 22.0);
+                let style = decoration_preview_style(&item.value, &theme);
+                paint_decoration_swatch(ctx, swatch, style, &theme);
+            }
             if item.value == current {
                 let check = Rect::from_xywh(row.right() - 22.0, row.center().y - 7.0, 14.0, 14.0);
                 paint_icon(ctx, IconName::Check, check, theme.colors.accent);
@@ -1731,11 +1958,58 @@ fn paint_picker(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     ctx.label_center(
         lay.hint.center().x,
         lay.hint.center().y,
-        &tr("↑↓ select · Enter confirm · Esc close"),
+        &app.tr("↑↓ select · Enter confirm · Esc close"),
         theme.typography.caption.size,
         weight::NORMAL,
         theme.colors.dim_text,
     );
+}
+
+fn decoration_preview_style(value: &str, theme: &Theme) -> DecorationsStyle {
+    match value {
+        "theme" => theme.decorations,
+        "colorful" => DecorationsStyle::Colorful,
+        _ => DecorationsStyle::Luna,
+    }
+}
+
+/// Miniaturka paska tytułu w pickerze dekoracji (monochromatyczne ikony
+/// albo trzy kolorowe przyciski).
+fn paint_decoration_swatch(ctx: &mut PaintCtx, rect: Rect, style: DecorationsStyle, theme: &Theme) {
+    ctx.scene
+        .fill_rounded_rect(rect, theme.radius.small, theme.colors.window_bg);
+    ctx.scene
+        .stroke_rounded_rect(rect, theme.radius.small, 1.0, theme.colors.border);
+    // Sugestia tytułu po lewej.
+    ctx.scene.fill_rounded_rect(
+        Rect::from_xywh(
+            rect.x() + 6.0,
+            rect.center().y - 1.5,
+            (rect.width() * 0.32).min(22.0),
+            3.0,
+        ),
+        1.5,
+        theme.colors.dim_text.scale_alpha(0.6),
+    );
+    let d = 7.0;
+    let mut x = rect.right() - 6.0 - d;
+    let buttons = match style {
+        DecorationsStyle::Colorful => [
+            theme.colors.error,
+            theme.colors.accent,
+            theme.colors.warning,
+        ],
+        DecorationsStyle::Luna => [theme.colors.dim_text; 3],
+    };
+    // Od prawej: zamknij, maksymalizuj, minimalizuj.
+    for color in buttons {
+        ctx.scene.fill_rounded_rect(
+            Rect::from_xywh(x, rect.center().y - d / 2.0, d, d),
+            2.0,
+            color,
+        );
+        x -= d + 3.0;
+    }
 }
 
 struct EditorLayout {
@@ -1978,15 +2252,26 @@ fn paint_admin(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     ctx.label_left(
         lay.title.x(),
         lay.title.center().y,
-        &tr("Administrator password"),
+        &app.tr("Administrator password"),
         theme.typography.heading.size,
         weight::BOLD,
         theme.colors.text,
     );
+    let subtitle = match prompt.purpose {
+        AdminPurpose::Greeter => {
+            app.tr("Changing the login screen requires administrator approval")
+        }
+        AdminPurpose::SecurityEnabled(true) => {
+            app.tr("Enabling the privacy monitor requires administrator approval")
+        }
+        AdminPurpose::SecurityEnabled(false) => {
+            app.tr("Disabling the privacy monitor requires administrator approval")
+        }
+    };
     ctx.label_left(
         lay.subtitle.x(),
         lay.subtitle.center().y,
-        &tr("Changing the login screen requires administrator approval"),
+        &subtitle,
         theme.typography.caption.size,
         weight::NORMAL,
         theme.colors.dim_text,
@@ -2007,15 +2292,19 @@ fn paint_admin(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
         ctx.label_left(
             lay.error.x(),
             lay.error.center().y,
-            &tr("Applying changes…"),
+            &app.tr("Applying changes…"),
             theme.typography.caption.size,
             weight::NORMAL,
             theme.colors.dim_text,
         );
     }
-    dialog_button(app, lay.save, tr("Apply changes"), ButtonVariant::Suggested)
-        .paint(ctx, lay.save);
-    dialog_button(app, lay.cancel, tr("Cancel"), ButtonVariant::Default).paint(ctx, lay.cancel);
+    let apply = match prompt.purpose {
+        AdminPurpose::Greeter => app.tr("Apply changes"),
+        AdminPurpose::SecurityEnabled(true) => app.tr("Turn on"),
+        AdminPurpose::SecurityEnabled(false) => app.tr("Turn off"),
+    };
+    dialog_button(app, lay.save, apply, ButtonVariant::Suggested).paint(ctx, lay.save);
+    dialog_button(app, lay.cancel, app.tr("Cancel"), ButtonVariant::Default).paint(ctx, lay.cancel);
 }
 
 /// Układ formularza konta (modal wyśrodkowany).
@@ -2187,15 +2476,15 @@ fn paint_account(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     ctx.label_left(
         lay.title.x(),
         lay.title.center().y,
-        &tr(form.mode.title()),
+        &app.tr(form.mode.title()),
         theme.typography.heading.size,
         weight::BOLD,
         theme.colors.text,
     );
     let subtitle = match &form.mode {
-        crate::app::AccountMode::AddUser => tr("Creates a home folder and the bash shell"),
+        crate::app::AccountMode::AddUser => app.tr("Creates a home folder and the bash shell"),
         crate::app::AccountMode::ChangePassword { login } => {
-            format!("{}: {login}", tr("New password for account"))
+            format!("{}: {login}", app.tr("New password for account"))
         }
     };
     ctx.label_left(
@@ -2225,18 +2514,206 @@ fn paint_account(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
         ctx.label_left(
             lay.error.x(),
             lay.error.center().y,
-            &tr("Applying changes…"),
+            &app.tr("Applying changes…"),
             theme.typography.caption.size,
             weight::NORMAL,
             theme.colors.dim_text,
         );
     }
     let submit_label = match form.mode {
-        crate::app::AccountMode::AddUser => tr("Create account"),
-        crate::app::AccountMode::ChangePassword { .. } => tr("Change password"),
+        crate::app::AccountMode::AddUser => app.tr("Create account"),
+        crate::app::AccountMode::ChangePassword { .. } => app.tr("Change password"),
     };
     dialog_button(app, lay.submit, submit_label, ButtonVariant::Suggested).paint(ctx, lay.submit);
-    dialog_button(app, lay.cancel, tr("Cancel"), ButtonVariant::Default).paint(ctx, lay.cancel);
+    dialog_button(app, lay.cancel, app.tr("Cancel"), ButtonVariant::Default).paint(ctx, lay.cancel);
+}
+
+/// Geometria modala kadrowania zdjęcia profilowego.
+struct AvatarLayout {
+    card: Rect,
+    title: Rect,
+    preview: Rect,
+    hint: Rect,
+    error: Rect,
+    cancel: Rect,
+    save: Rect,
+}
+
+fn avatar_layout(size: Size, theme: &Theme) -> AvatarLayout {
+    let w = (size.width - 120.0).clamp(360.0, 460.0);
+    let max_preview = (w - 80.0).min(320.0);
+    let preview = (size.height - 300.0).clamp(180.0, max_preview);
+    let button_h = theme.metrics.button.height;
+    let h = 18.0 + 28.0 + 14.0 + preview + 12.0 + 18.0 + 4.0 + 18.0 + 10.0 + button_h + 16.0;
+    let card = Rect::from_xywh((size.width - w) / 2.0, (size.height - h) / 2.0, w, h);
+    let title = Rect::from_xywh(card.x() + 24.0, card.y() + 18.0, card.width() - 48.0, 28.0);
+    let preview_rect = Rect::from_xywh(
+        card.center().x - preview / 2.0,
+        title.bottom() + 14.0,
+        preview,
+        preview,
+    );
+    let hint = Rect::from_xywh(
+        card.x() + 24.0,
+        preview_rect.bottom() + 12.0,
+        card.width() - 48.0,
+        18.0,
+    );
+    let error = Rect::from_xywh(
+        card.x() + 24.0,
+        hint.bottom() + 4.0,
+        card.width() - 48.0,
+        18.0,
+    );
+    let save = Rect::from_xywh(
+        card.right() - 24.0 - 120.0,
+        card.bottom() - 16.0 - button_h,
+        120.0,
+        button_h,
+    );
+    let cancel = Rect::from_xywh(save.x() - 8.0 - 96.0, save.y(), 96.0, button_h);
+    AvatarLayout {
+        card,
+        title,
+        preview: preview_rect,
+        hint,
+        error,
+        cancel,
+        save,
+    }
+}
+
+fn paint_avatar_editor(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
+    let Some(editor) = &app.avatar_editor else {
+        return;
+    };
+    let theme = *ctx.theme;
+    let lay = avatar_layout(size, &theme);
+    ctx.scene
+        .fill_rect(Rect::from_size(size), Color::rgba(0.0, 0.0, 0.0, 0.45));
+    ctx.scene
+        .fill_rounded_rect(lay.card, theme.radius.large, theme.colors.card_bg);
+    ctx.scene
+        .stroke_rounded_rect(lay.card, theme.radius.large, 1.0, theme.colors.border);
+    ctx.label_left(
+        lay.title.x(),
+        lay.title.center().y,
+        &app.tr("Profile picture"),
+        theme.typography.heading.size,
+        weight::BOLD,
+        theme.colors.text,
+    );
+
+    let radius = lay.preview.width().min(lay.preview.height()) / 2.0;
+    ctx.scene
+        .fill_circle(lay.preview.center(), radius, theme.colors.shade);
+    ctx.scene.push_clip_rounded(lay.preview, radius);
+    ctx.scene
+        .image(editor.image_rect(lay.preview), editor.source.clone());
+    ctx.scene.pop_clip();
+    ctx.scene.stroke_rounded_rect(
+        lay.preview,
+        radius,
+        2.0,
+        theme.colors.accent.scale_alpha(0.85),
+    );
+
+    let hint = fit_text(
+        &app.tr("Drag to reposition, scroll to zoom"),
+        lay.hint.width(),
+        theme.typography.caption.size,
+        weight::NORMAL,
+        ctx.text,
+    );
+    ctx.label_center(
+        lay.hint.center().x,
+        lay.hint.center().y,
+        &hint,
+        theme.typography.caption.size,
+        weight::NORMAL,
+        theme.colors.dim_text,
+    );
+    if let Some(error) = &editor.error {
+        let error = fit_text(
+            error,
+            lay.error.width(),
+            theme.typography.caption.size,
+            weight::NORMAL,
+            ctx.text,
+        );
+        ctx.label_center(
+            lay.error.center().x,
+            lay.error.center().y,
+            &error,
+            theme.typography.caption.size,
+            weight::NORMAL,
+            theme.colors.warning,
+        );
+    }
+    dialog_button(app, lay.cancel, app.tr("Cancel"), ButtonVariant::Default).paint(ctx, lay.cancel);
+    dialog_button(app, lay.save, app.tr("Save"), ButtonVariant::Suggested).paint(ctx, lay.save);
+}
+
+fn handle_avatar_events(app: &mut SettingsApp, events: &[Event], size: Size, theme: &Theme) {
+    let lay = avatar_layout(size, theme);
+    for event in events {
+        match event {
+            Event::PointerButton(button)
+                if button.state == ButtonState::Pressed && button.button == PointerButton::Left =>
+            {
+                let p = button.position;
+                if !lay.card.contains(p) {
+                    app.avatar_editor = None;
+                    continue;
+                }
+                if lay.cancel.contains(p) {
+                    app.avatar_editor = None;
+                } else if lay.save.contains(p) {
+                    app.save_avatar();
+                } else if lay.preview.contains(p) {
+                    if let Some(editor) = &mut app.avatar_editor {
+                        editor.drag_last = Some(p);
+                        editor.error = None;
+                    }
+                }
+            }
+            Event::PointerMotion { position, .. } => {
+                if let Some(editor) = &mut app.avatar_editor {
+                    if let Some(last) = editor.drag_last {
+                        let delta = Point::new(position.x - last.x, position.y - last.y);
+                        editor.drag(delta, lay.preview);
+                        editor.drag_last = Some(*position);
+                    }
+                }
+            }
+            Event::PointerButton(button)
+                if button.state == ButtonState::Released
+                    && button.button == PointerButton::Left =>
+            {
+                if let Some(editor) = &mut app.avatar_editor {
+                    editor.drag_last = None;
+                }
+            }
+            Event::PointerLeave => {
+                if let Some(editor) = &mut app.avatar_editor {
+                    editor.drag_last = None;
+                }
+            }
+            Event::Scroll(scroll) if lay.preview.contains(scroll.position) => {
+                let factor = 1.1_f64.powi(scroll.notches_y().round() as i32);
+                if let Some(editor) = &mut app.avatar_editor {
+                    editor.zoom_by(factor);
+                    editor.error = None;
+                }
+            }
+            Event::Key(key) if key.state == ButtonState::Pressed => match key.keysym {
+                0xff1b => app.avatar_editor = None,
+                0xff0d | 0xff8d => app.save_avatar(),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
 }
 
 fn paint_editor(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
@@ -2262,8 +2739,8 @@ fn paint_editor(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     let mut entry = editor.entry.clone();
     entry.set_focused(true);
     entry.paint(ctx, lay.entry);
-    dialog_button(app, lay.save, tr("Save"), ButtonVariant::Suggested).paint(ctx, lay.save);
-    dialog_button(app, lay.cancel, tr("Cancel"), ButtonVariant::Default).paint(ctx, lay.cancel);
+    dialog_button(app, lay.save, app.tr("Save"), ButtonVariant::Suggested).paint(ctx, lay.save);
+    dialog_button(app, lay.cancel, app.tr("Cancel"), ButtonVariant::Default).paint(ctx, lay.cancel);
 }
 
 // ── Nagrywanie skrótu klawiszowego ──
@@ -2299,7 +2776,7 @@ fn handle_shortcut_record(app: &mut SettingsApp, events: &[Event]) {
                     && !binding.shift
                     && matches!(binding.keysym, 0xff09 | 0xffbe);
                 if reserved {
-                    app.show_status(tr("This combination is reserved"));
+                    app.show_status(app.tr("This combination is reserved"));
                     continue;
                 }
                 app.assign_shortcut(binding);
@@ -2327,7 +2804,7 @@ fn paint_shortcut_record(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     ctx.label_left(
         card.x() + 20.0,
         card.y() + 30.0,
-        &tr("Press a key combination"),
+        &app.tr("Press a key combination"),
         theme.typography.heading.size,
         weight::BOLD,
         theme.colors.text,
@@ -2335,7 +2812,7 @@ fn paint_shortcut_record(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     ctx.label_left(
         card.x() + 20.0,
         card.y() + 56.0,
-        &crate::pages::shortcut_action_label(action),
+        &crate::pages::shortcut_action_label(action, &app.i18n().borrow()),
         theme.typography.body.size,
         weight::NORMAL,
         theme.colors.dim_text,
@@ -2351,7 +2828,7 @@ fn paint_shortcut_record(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     ctx.label_center(
         slot.center().x,
         slot.center().y,
-        &tr("Super, Ctrl or Alt + key"),
+        &app.tr("Super, Ctrl or Alt + key"),
         theme.typography.body.size,
         weight::NORMAL,
         theme.colors.text,
@@ -2359,7 +2836,7 @@ fn paint_shortcut_record(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     ctx.label_left(
         card.x() + 20.0,
         card.bottom() - 22.0,
-        &tr("Press Esc to cancel"),
+        &app.tr("Press Esc to cancel"),
         theme.typography.caption.size,
         weight::NORMAL,
         theme.colors.dim_text,
@@ -2387,7 +2864,7 @@ fn paint_info_sheet(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
         ctx.label_center(
             content.center().x,
             content.center().y,
-            &tr("No additional information for this page"),
+            &app.tr("No additional information for this page"),
             theme.typography.body.size,
             weight::NORMAL,
             theme.colors.dim_text,
@@ -2430,19 +2907,23 @@ fn handle_info_events(
     events: &[Event],
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     let groups = pages::info_groups(app);
     let page = preferences_page(&groups);
     let content = info_content_rect(app, size, theme);
     app.info_scroll
-        .set_content_height(page.content_height(row_height(theme), theme));
-    app.info_scroll
-        .set_offset(app.info_scroll.offset(), content);
+        .configure(content, page.content_height(row_height(theme), theme));
 
     for event in events {
         match event {
             Event::PointerMotion { position, .. } => {
+                if matches!(
+                    app.info_scroll.handle_pointer(event, theme),
+                    ScrollDrag::Moved
+                ) {
+                    continue;
+                }
                 app.info_sheet.update_drag(position.y);
             }
             Event::PointerButton(button)
@@ -2456,6 +2937,12 @@ fn handle_info_events(
                 } else if app.info_sheet.drag_zone_at(size, theme, p) {
                     app.info_sheet.begin_drag(p.y);
                 } else if content.contains(p) {
+                    if matches!(
+                        app.info_scroll.handle_pointer(event, theme),
+                        ScrollDrag::Captured
+                    ) {
+                        continue;
+                    }
                     let hits = row_hits(&groups, content, theme, text, app.info_scroll.offset());
                     for hit in hits {
                         handle_click(app, hit, p, theme, text);
@@ -2466,13 +2953,13 @@ fn handle_info_events(
                 if button.state == ButtonState::Released
                     && button.button == PointerButton::Left =>
             {
+                app.info_scroll.handle_pointer(event, theme);
                 if app.info_sheet.end_drag(theme) {
                     app.close_info_sheet();
                 }
             }
             Event::Scroll(scroll) if content.contains(scroll.position) => {
-                app.info_scroll
-                    .on_scroll(scroll.dy / SCROLL_UNIT * SCROLL_STEP, content);
+                app.info_scroll.handle_wheel(event);
             }
             Event::Key(key) if key.state == ButtonState::Pressed && key.keysym == 0xff1b => {
                 app.close_info_sheet();
@@ -2773,7 +3260,7 @@ fn handle_wallpaper_events(app: &mut SettingsApp, events: &[Event], size: Size, 
                 } else {
                     wallpaper_tile_size(lay.grid).1 + WALLPAPER_GAP
                 };
-                let step = scroll.dy / SCROLL_UNIT * step;
+                let step = scroll.notches_y() * step;
                 if let Some(picker) = &mut app.wallpaper_picker {
                     picker.scroll = (picker.scroll + step).clamp(0.0, max);
                 }
@@ -2865,7 +3352,10 @@ fn paint_wallpaper_picker(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     ctx.label_left(
         lay.title.x(),
         lay.title.center().y,
-        &tr("Choose a wallpaper"),
+        &match picker.target {
+            WallpaperTarget::Greeter | WallpaperTarget::Desktop => app.tr("Choose a wallpaper"),
+            WallpaperTarget::Avatar => app.tr("Choose a profile picture"),
+        },
         theme.typography.heading.size,
         weight::BOLD,
         theme.colors.text,
@@ -2911,8 +3401,9 @@ fn paint_wallpaper_picker(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     ctx.scene
         .fill_rounded_rect(lay.chip, lay.chip.height() / 2.0, theme.colors.shade);
     let target = match picker.target {
-        WallpaperTarget::Greeter => tr("Login Screen"),
-        WallpaperTarget::Desktop => tr("Desktop"),
+        WallpaperTarget::Greeter => app.tr("Login Screen"),
+        WallpaperTarget::Desktop => app.tr("Desktop"),
+        WallpaperTarget::Avatar => app.tr("Profile picture"),
     };
     ctx.label_center(
         lay.chip.center().x,
@@ -2928,7 +3419,7 @@ fn paint_wallpaper_picker(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
             ctx.label_center(
                 lay.grid.center().x,
                 lay.grid.center().y,
-                &tr("No PNG images in this folder"),
+                &app.tr("No PNG images in this folder"),
                 theme.typography.body.size,
                 weight::NORMAL,
                 theme.colors.dim_text,
@@ -2944,7 +3435,7 @@ fn paint_wallpaper_picker(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
             ctx.label_center(
                 lay.grid.center().x,
                 lay.grid.y() + tile_h + 26.0,
-                &tr("No PNG images in this folder"),
+                &app.tr("No PNG images in this folder"),
                 theme.typography.body.size,
                 weight::NORMAL,
                 theme.colors.dim_text,
@@ -2953,11 +3444,12 @@ fn paint_wallpaper_picker(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     }
 
     let hint = if picker.target == WallpaperTarget::Desktop && picker.previewed {
-        tr("Live preview — Cancel restores the previous wallpaper")
+        app.tr("Live preview — Cancel restores the previous wallpaper")
     } else {
         match picker.target {
-            WallpaperTarget::Greeter => tr("Only PNG images are supported by the login screen"),
-            WallpaperTarget::Desktop => tr("Pick any PNG image from your computer"),
+            WallpaperTarget::Greeter => app.tr("Only PNG images are supported by the login screen"),
+            WallpaperTarget::Desktop => app.tr("Pick any PNG image from your computer"),
+            WallpaperTarget::Avatar => app.tr("Pick a PNG image, then crop it in a circle"),
         }
     };
     ctx.label_left(
@@ -2986,14 +3478,14 @@ fn paint_wallpaper_picker(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
         app,
         lay.choose,
         if selected_is_dir {
-            tr("Open")
+            app.tr("Open")
         } else {
-            tr("Choose")
+            app.tr("Choose")
         },
         ButtonVariant::Suggested,
     )
     .paint(ctx, lay.choose);
-    dialog_button(app, lay.cancel, tr("Cancel"), ButtonVariant::Default).paint(ctx, lay.cancel);
+    dialog_button(app, lay.cancel, app.tr("Cancel"), ButtonVariant::Default).paint(ctx, lay.cancel);
 
     if picker.more {
         paint_wallpaper_sheet(app, ctx, size, &lay, &theme);
@@ -3030,7 +3522,7 @@ fn paint_wallpaper_grid(
         }
         let hovered = picker.hover == Some(index);
         if index == 0 {
-            paint_wallpaper_more_tile(ctx, theme, tile, hovered);
+            paint_wallpaper_more_tile(app, ctx, theme, tile, hovered);
             continue;
         }
         let entry = index - 1;
@@ -3038,7 +3530,7 @@ fn paint_wallpaper_grid(
         let selected = entry == picker.selected;
         if path.is_dir() {
             let is_parent = entry == 0 && picker.dir.parent().is_some();
-            paint_wallpaper_folder_tile(ctx, theme, tile, path, is_parent, hovered, selected);
+            paint_wallpaper_folder_tile(app, ctx, theme, tile, path, is_parent, hovered, selected);
         } else {
             paint_wallpaper_image_tile(ctx, theme, picker, tile, path, hovered, selected);
         }
@@ -3217,6 +3709,7 @@ fn paint_wallpaper_image_tile(
 }
 
 fn paint_wallpaper_folder_tile(
+    app: &SettingsApp,
     ctx: &mut PaintCtx,
     theme: &Theme,
     tile: Rect,
@@ -3250,7 +3743,7 @@ fn paint_wallpaper_folder_tile(
         theme.colors.dim_text,
     );
     let name = if is_parent {
-        tr("Up").to_owned()
+        app.tr("Up").to_owned()
     } else {
         format!(
             "{}/",
@@ -3280,7 +3773,13 @@ fn paint_wallpaper_folder_tile(
     }
 }
 
-fn paint_wallpaper_more_tile(ctx: &mut PaintCtx, theme: &Theme, tile: Rect, hovered: bool) {
+fn paint_wallpaper_more_tile(
+    app: &SettingsApp,
+    ctx: &mut PaintCtx,
+    theme: &Theme,
+    tile: Rect,
+    hovered: bool,
+) {
     let radius = theme.radius.medium;
     if hovered {
         ctx.scene
@@ -3301,7 +3800,7 @@ fn paint_wallpaper_more_tile(ctx: &mut PaintCtx, theme: &Theme, tile: Rect, hove
     ctx.label_center(
         tile.center().x,
         preview.bottom() + 13.0,
-        &tr("More wallpapers"),
+        &app.tr("More wallpapers"),
         theme.typography.caption.size,
         weight::NORMAL,
         theme.colors.dim_text,
@@ -3327,6 +3826,7 @@ fn paint_wallpaper_placeholder(
     let accent = match target {
         WallpaperTarget::Greeter => theme.colors.accent,
         WallpaperTarget::Desktop => theme.colors.success,
+        WallpaperTarget::Avatar => theme.colors.accent,
     };
     let base = accent.scale_alpha(0.35);
     let glow = accent.scale_alpha(0.55);
@@ -3361,7 +3861,7 @@ fn paint_wallpaper_sheet(
     ctx.label_left(
         lay.sheet_title.x(),
         lay.sheet_title.center().y,
-        &tr("More wallpapers"),
+        &app.tr("More wallpapers"),
         theme.typography.body.size,
         weight::BOLD,
         theme.colors.text,
@@ -3383,11 +3883,11 @@ fn paint_wallpaper_sheet(
                 "System wallpapers" => IconName::Image,
                 _ => IconName::Files,
             };
-            (icon, tr(source.key).to_owned())
+            (icon, app.tr(source.key).to_owned())
         } else if index == picker.sources.len() {
-            (IconName::Star, tr("Surprise me").to_owned())
+            (IconName::Star, app.tr("Surprise me").to_owned())
         } else {
-            (IconName::Files, tr("Browse the disk…").to_owned())
+            (IconName::Files, app.tr("Browse the disk…").to_owned())
         };
         paint_icon(
             ctx,
@@ -3507,7 +4007,7 @@ fn paint_wifi_prompt(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     ctx.label_left(
         lay.title.x(),
         lay.title.center().y,
-        &tr("Wi-Fi password"),
+        &app.tr("Wi-Fi password"),
         theme.typography.heading.size,
         weight::BOLD,
         theme.colors.text,
@@ -3515,7 +4015,7 @@ fn paint_wifi_prompt(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     ctx.label_left(
         lay.subtitle.x(),
         lay.subtitle.center().y,
-        &format!("{}: {}", tr("Network"), prompt.ssid),
+        &format!("{}: {}", app.tr("Network"), prompt.ssid),
         theme.typography.caption.size,
         weight::NORMAL,
         theme.colors.dim_text,
@@ -3536,14 +4036,14 @@ fn paint_wifi_prompt(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
         ctx.label_left(
             lay.error.x(),
             lay.error.center().y,
-            &tr("Connecting…"),
+            &app.tr("Connecting…"),
             theme.typography.caption.size,
             weight::NORMAL,
             theme.colors.dim_text,
         );
     }
-    dialog_button(app, lay.save, tr("Connect"), ButtonVariant::Suggested).paint(ctx, lay.save);
-    dialog_button(app, lay.cancel, tr("Cancel"), ButtonVariant::Default).paint(ctx, lay.cancel);
+    dialog_button(app, lay.save, app.tr("Connect"), ButtonVariant::Suggested).paint(ctx, lay.save);
+    dialog_button(app, lay.cancel, app.tr("Cancel"), ButtonVariant::Default).paint(ctx, lay.cancel);
 }
 
 // ── Formularz IPv4 połączenia przewodowego ──
@@ -3723,7 +4223,7 @@ fn paint_wired_editor(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     ctx.label_left(
         lay.title.x(),
         lay.title.center().y,
-        &tr("Wired IPv4"),
+        &app.tr("Wired IPv4"),
         theme.typography.heading.size,
         weight::BOLD,
         theme.colors.text,
@@ -3731,15 +4231,15 @@ fn paint_wired_editor(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     ctx.label_left(
         lay.subtitle.x(),
         lay.subtitle.center().y,
-        &tr("Leave the address empty to use DHCP"),
+        &app.tr("Leave the address empty to use DHCP"),
         theme.typography.caption.size,
         weight::NORMAL,
         theme.colors.dim_text,
     );
     for (rect, caption) in [
-        (lay.address_caption, tr("IPv4 address")),
-        (lay.gateway_caption, tr("Gateway")),
-        (lay.dns_caption, tr("DNS servers (comma separated)")),
+        (lay.address_caption, app.tr("IPv4 address")),
+        (lay.gateway_caption, app.tr("Gateway")),
+        (lay.dns_caption, app.tr("DNS servers (comma separated)")),
     ] {
         ctx.label_left(
             rect.x(),
@@ -3756,7 +4256,7 @@ fn paint_wired_editor(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     let hint = match &editor.error {
         Some(error) => (error.clone(), theme.colors.warning),
         None => (
-            tr("Prefix notation, e.g. 192.168.1.20/24"),
+            app.tr("Prefix notation, e.g. 192.168.1.20/24"),
             theme.colors.dim_text,
         ),
     };
@@ -3774,14 +4274,15 @@ fn paint_wired_editor(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
         weight::NORMAL,
         hint.1,
     );
-    dialog_button(app, lay.save, tr("Save"), ButtonVariant::Suggested).paint(ctx, lay.save);
-    dialog_button(app, lay.cancel, tr("Cancel"), ButtonVariant::Default).paint(ctx, lay.cancel);
+    dialog_button(app, lay.save, app.tr("Save"), ButtonVariant::Suggested).paint(ctx, lay.save);
+    dialog_button(app, lay.cancel, app.tr("Cancel"), ButtonVariant::Default).paint(ctx, lay.cancel);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use libluna_core::{KeyEvent, Modifiers, PointerEvent, ScrollEvent, Theme, ThemeSettings};
+    use libluna_render::TextEngine;
 
     fn key(keysym: u32, text: Option<&str>) -> Event {
         Event::Key(KeyEvent {
@@ -3827,6 +4328,23 @@ mod tests {
         assert!(!scene.is_empty());
         handle_events(&mut app, &[key(0xff1b, None)], size, &theme, &text);
         assert!(app.account_form.is_none());
+    }
+
+    #[test]
+    fn avatar_editor_paints_and_escape_closes() {
+        let theme = Theme::dark();
+        let text = TextEngine::none();
+        let size = Size::new(1080.0, 760.0);
+        let mut app = SettingsApp::new(&ThemeSettings::load());
+        app.avatar_editor = Some(crate::app::AvatarEditor::new(
+            "ala".to_owned(),
+            Arc::new(ImageData::new(8, 8, vec![200; 8 * 8 * 4])),
+        ));
+        let mut scene = Scene::new();
+        paint(&app, &mut scene, size, &theme, &text);
+        assert!(!scene.is_empty());
+        handle_events(&mut app, &[key(0xff1b, None)], size, &theme, &text);
+        assert!(app.avatar_editor.is_none());
     }
 
     #[test]
@@ -3980,6 +4498,31 @@ mod tests {
     }
 
     #[test]
+    fn search_field_accepts_typed_characters() {
+        let theme = Theme::dark();
+        let text = TextEngine::none();
+        let size = Size::new(1080.0, 760.0);
+        let mut app = SettingsApp::new(&ThemeSettings::load());
+        let lay = layout(size, &theme);
+        let click = Event::PointerButton(PointerEvent {
+            position: lay.search.center(),
+            button: PointerButton::Left,
+            state: ButtonState::Pressed,
+            modifiers: Modifiers::NONE,
+        });
+        handle_events(&mut app, &[click], size, &theme, &text);
+        // Platforma libLuny dostarcza znaki w `KeyEvent.text` (nie `Event::Text`).
+        handle_events(
+            &mut app,
+            &[key(0x64, Some("d")), key(0x7a, Some("z"))],
+            size,
+            &theme,
+            &text,
+        );
+        assert_eq!(app.nav_query.text(), "dz");
+    }
+
+    #[test]
     fn picker_typing_filters_and_escape_closes() {
         let theme = Theme::dark();
         let text = TextEngine::none();
@@ -4089,11 +4632,12 @@ mod tests {
         let lay = picker_layout(size, &theme);
         let at = lay.list.center();
 
-        // Jeden „ząbek” kółka w dół (dy = 20 jednostek) przesuwa listę o dwa wiersze.
+        // Jeden „ząbek” kółka w dół (dy = SCROLL_NOTCH_PX) przesuwa listę o dwa wiersze.
         let down = Event::Scroll(ScrollEvent {
             position: at,
             dx: 0.0,
-            dy: SCROLL_UNIT,
+            dy: libluna_core::SCROLL_NOTCH_PX,
+            modifiers: Modifiers::NONE,
         });
         handle_events(&mut app, &[down], size, &theme, &text);
         let scroll = app.picker.as_ref().expect("picker").scroll;
@@ -4106,7 +4650,8 @@ mod tests {
         let up = Event::Scroll(ScrollEvent {
             position: at,
             dx: 0.0,
-            dy: -SCROLL_UNIT,
+            dy: -libluna_core::SCROLL_NOTCH_PX,
+            modifiers: Modifiers::NONE,
         });
         handle_events(&mut app, &[up], size, &theme, &text);
         assert_eq!(app.picker.as_ref().expect("picker").scroll, 0.0);
@@ -4373,5 +4918,71 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn dragging_a_slider_updates_the_value_and_releases() {
+        let theme = Theme::dark();
+        let text = TextEngine::none();
+        let size = Size::new(1080.0, 760.0);
+        let mut app = SettingsApp::new(&ThemeSettings::load());
+        app.demo = true;
+        app.page = Page::Sound;
+        app.volume = Some((20, false));
+        app.audio_sink = Some("Test".to_owned());
+        let lay = layout(size, &theme);
+        let groups = pages::groups(&app);
+        let hits = row_hits(
+            &groups,
+            content_viewport(&app, lay.viewport),
+            &theme,
+            &text,
+            app.scroll.offset(),
+        );
+        let hit = hits
+            .iter()
+            .find(|hit| matches!(&hit.row.control, Control::Slider { .. }))
+            .expect("suwak na stronie Dźwięk");
+        let track = hit.control;
+        let press_point = Point::new(track.x() + track.width() * 0.2, track.center().y);
+        let drag_point = Point::new(track.x() + track.width() * 0.8, track.center().y);
+        handle_events(
+            &mut app,
+            &[Event::PointerButton(PointerEvent {
+                position: press_point,
+                button: PointerButton::Left,
+                state: ButtonState::Pressed,
+                modifiers: Modifiers::NONE,
+            })],
+            size,
+            &theme,
+            &text,
+        );
+        assert!(app.drag.is_some(), "press musi rozpocząć przeciąganie");
+        handle_events(
+            &mut app,
+            &[Event::PointerMotion {
+                position: drag_point,
+                modifiers: Modifiers::NONE,
+            }],
+            size,
+            &theme,
+            &text,
+        );
+        let (volume, _) = app.volume.expect("głośność");
+        assert!((70..=90).contains(&volume), "{volume}");
+        handle_events(
+            &mut app,
+            &[Event::PointerButton(PointerEvent {
+                position: drag_point,
+                button: PointerButton::Left,
+                state: ButtonState::Released,
+                modifiers: Modifiers::NONE,
+            })],
+            size,
+            &theme,
+            &text,
+        );
+        assert!(app.drag.is_none());
     }
 }

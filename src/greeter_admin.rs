@@ -11,7 +11,6 @@
 //! (`/usr/local/bin`) nie byłby w nim widoczny.
 
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -42,10 +41,13 @@ pub fn save_with_password(settings: &GreeterSettings, password: &str) -> Result<
     let helper = helper_path().ok_or_else(|| {
         "luna-greeter-config not found — zainstaluj pomocnik (scripts/install.sh)".to_owned()
     })?;
-    let mut child = Command::new("sudo")
+    let sudo = libluna_services::trusted::trusted_setuid_program("sudo")
+        .ok_or_else(|| "sudo is not available — use the system authorization dialog".to_owned())?;
+    let mut child = Command::new(sudo)
         .arg("-S")
         .arg("-p")
         .arg("")
+        .env("PATH", libluna_services::trusted::SAFE_PATH)
         .arg("--")
         .arg(&helper)
         .arg("write")
@@ -103,9 +105,12 @@ enum Error {
 
 fn pkexec(settings: &GreeterSettings) -> Result<(), Error> {
     let helper = helper_path().ok_or(Error::Unavailable)?;
-    let mut child = Command::new("pkexec")
+    let pkexec =
+        libluna_services::trusted::trusted_setuid_program("pkexec").ok_or(Error::Unavailable)?;
+    let mut child = Command::new(pkexec)
         .arg(helper)
         .arg("write")
+        .env("PATH", libluna_services::trusted::SAFE_PATH)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -144,30 +149,12 @@ fn pkexec(settings: &GreeterSettings) -> Result<(), Error> {
     Err(Error::Failed(message))
 }
 
-/// Szuka `luna-greeter-config`: obok `luna-settings`, w katalogach instalacji
-/// i na końcu w `PATH` (uruchomienie z `target/debug`).
+/// Szuka `luna-greeter-config` wyłącznie w zaufanych katalogach systemowych.
+///
+/// Nie używamy `PATH` ani `current_exe()`: pomocnik jest uruchamiany jako root
+/// przez `pkexec`/`sudo`, więc musi być root-owned i niepodmienialny.
 fn helper_path() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("luna-greeter-config"));
-        }
-    }
-    candidates.extend([
-        PathBuf::from("/usr/bin/luna-greeter-config"),
-        PathBuf::from("/usr/local/bin/luna-greeter-config"),
-        PathBuf::from("/usr/lib/luna/luna-greeter-config"),
-    ]);
-    if let Some(path) = std::env::var_os("PATH") {
-        candidates.extend(std::env::split_paths(&path).map(|dir| dir.join("luna-greeter-config")));
-    }
-    candidates.into_iter().find(|path| is_executable(path))
-}
-
-fn is_executable(path: &std::path::Path) -> bool {
-    std::fs::metadata(path)
-        .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
+    libluna_services::trusted::trusted_root_helper("luna-greeter-config")
 }
 
 #[cfg(test)]
@@ -179,7 +166,7 @@ mod tests {
         // Kontrakt: brak pliku nie może panikować ani zwracać nieistniejącej ścieżki.
         if let Some(path) = helper_path() {
             assert!(path.is_absolute(), "pomocnik musi mieć ścieżkę bezwzględną");
-            assert!(is_executable(&path));
+            assert!(libluna_services::trusted::is_trusted_root_program(&path));
         }
     }
 }

@@ -9,9 +9,13 @@
 
 pub mod accounts_admin;
 pub mod app;
+pub mod avatar;
 pub mod greeter_admin;
 pub mod notify;
 pub mod pages;
+pub mod security_admin;
 pub mod ui;
 
 pub use app::run;
+
+pub mod i18n;
