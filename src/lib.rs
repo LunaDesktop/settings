@@ -13,8 +13,10 @@ pub mod avatar;
 pub mod greeter_admin;
 pub mod notify;
 pub mod pages;
+pub mod portal_chooser;
 pub mod security_admin;
 pub mod ui;
+pub mod usb_admin;
 
 pub use app::run;
 

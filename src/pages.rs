@@ -14,7 +14,7 @@ use libluna_core::{
 use libluna_i18n::LunaI18n;
 use libluna_render::ImageData;
 use libluna_widgets::IconName;
-use luna::equalizer::{Preset, BAND_LABELS, MAX_GAIN_DB};
+use luna::equalizer::{Preset, BANDS, MAX_GAIN_DB};
 use luna::network::Security;
 use luna::notifications::Placement;
 
@@ -105,6 +105,11 @@ impl Page {
     /// Znajduje stronę po nazwie (np. z argumentu `--page`).
     pub fn by_name(name: &str) -> Option<Self> {
         let name = name.trim().to_lowercase();
+        let name = match name.as_str() {
+            "desktop-panel" | "desktop" | "pulpit" => "general",
+            "displays" | "screen" => "displays",
+            _ => name.as_str(),
+        };
         Self::ALL.into_iter().find(|page| page.slug() == name)
     }
 
@@ -112,7 +117,7 @@ impl Page {
     pub fn title_key(self) -> &'static str {
         match self {
             Page::Appearance => "Appearance and Icons",
-            Page::General => "General",
+            Page::General => "Desktop and Panel",
             Page::Storage => "Storage",
             Page::Login => "Login Screen",
             Page::LockScreen => "Lock Screen",
@@ -127,9 +132,9 @@ impl Page {
             Page::Bluetooth => "Bluetooth",
             Page::Input => "Input Devices",
             Page::Shortcuts => "Keyboard Shortcuts",
-            Page::Displays => "Screen",
+            Page::Displays => "Displays",
             Page::Sound => "Sound",
-            Page::Power => "Battery",
+            Page::Power => "Power",
             Page::Printers => "Printers",
             Page::System => "System",
             Page::About => "About",
@@ -138,27 +143,27 @@ impl Page {
 
     pub fn icon(self) -> IconName {
         match self {
-            Page::Appearance => IconName::Brightness,
-            Page::General => IconName::Settings,
-            Page::Storage => IconName::Archive,
+            Page::Appearance => IconName::Palette,
+            Page::General => IconName::Desktop,
+            Page::Storage => IconName::Memory,
             Page::Login => IconName::User,
             Page::LockScreen => IconName::Lock,
             Page::Notifications => IconName::Bell,
             Page::Security => IconName::Shield,
             Page::Language => IconName::Globe,
             Page::Workspaces => IconName::Grid,
-            Page::Users => IconName::User,
+            Page::Users => IconName::Users,
             Page::Accessibility => IconName::User,
             Page::DefaultApps => IconName::App,
             Page::Network => IconName::Wifi,
             Page::Bluetooth => IconName::Bluetooth,
-            Page::Input => IconName::Sliders,
+            Page::Input => IconName::Keyboard,
             Page::Shortcuts => IconName::Edit,
             Page::Displays => IconName::Monitor,
             Page::Sound => IconName::Volume,
-            Page::Power => IconName::Battery,
+            Page::Power => IconName::Power,
             Page::Printers => IconName::Printer,
-            Page::System => IconName::Info,
+            Page::System => IconName::Settings,
             Page::About => IconName::Moon,
         }
     }
@@ -200,6 +205,12 @@ pub enum Action {
     // — Konta —
     /// Otwiera formularz dodawania konta.
     OpenAddAccount,
+    /// Otwiera edycję pełnej nazwy bieżącego konta.
+    EditAccount,
+    /// Tworzy klucz USB na wskazanym nośniku (ścieżka punktu montowania).
+    CreateUsbKey(String),
+    /// Usuwa zarejestrowany klucz USB o podanym identyfikatorze.
+    RemoveUsbKey(String),
     /// Otwiera formularz zmiany hasła wskazanego konta.
     OpenPasswordChange(String),
     /// Otwiera wybór pliku na zdjęcie profilowe.
@@ -215,6 +226,12 @@ pub enum Action {
     SetEqPreset(Preset),
     SetEqPreamp(i8),
     SetEqBand(usize, i8),
+    /// Otwiera edytor nazwy własnego presetu (zapisuje bieżącą krzywą).
+    SaveEqPreset,
+    /// Stosuje własny preset użytkownika.
+    ApplyEqPreset(String),
+    /// Usuwa własny preset użytkownika.
+    DeleteEqPreset(String),
     SetBrightness(u8),
     TogglePowerSaver,
     ToggleDnd,
@@ -257,8 +274,10 @@ pub enum Action {
     ToggleOverviewCorner,
     /// Otwiera wybór tapety ekranu logowania z dysku (własny piksel).
     OpenWallpaperPicker,
-    /// Otwiera wybór tapety **pulpitu** z dysku.
-    OpenDesktopWallpaperPicker,
+    /// Otwiera systemowy wybór pliku (XDG portal) dla tapety pulpitu.
+    BrowseDesktopWallpaper,
+    /// Otwiera systemowy wybór pliku (XDG portal) dla tapety ekranu logowania.
+    BrowseGreeterWallpaper,
     /// Ustawia tapetę pulpitu z konkretnej ścieżki.
     SetDesktopWallpaperPath(PathBuf),
     /// Przywraca wbudowaną tapetę pulpitu.
@@ -316,6 +335,8 @@ pub enum Action {
     // — Ekrany —
     /// Wybiera monitor, którego dotyczą ustawienia poniżej.
     SelectMonitor(usize),
+    /// Ustawia wybrany monitor jako główny (panel, launcher, nowe okna).
+    SetPrimaryMonitor(usize),
     /// Ustawia siłę ciepłej korekty (night light) 0–100.
     SetNightLight(u8),
     /// Układa monitory poziomo i zapisuje pozycje.
@@ -386,6 +407,10 @@ pub enum Action {
         page: Page,
         info: bool,
     },
+    /// Włącza/wyłącza podgląd w sekcji „Wygląd”.
+    ToggleAppearancePreview,
+    /// Otwiera techniczny panel informacji bieżącej strony.
+    OpenInfo,
 }
 
 /// Rodzaj wyszukiwanego wyboru.
@@ -488,15 +513,40 @@ pub enum Control {
     },
     /// Pasek podglądu ikon (styl ikon).
     IconStrip(Vec<IconName>),
-    /// Podgląd motywu: karta w barwach akcentu z kilkoma ikonami.
+    /// Trzy karty wyboru wyglądu: Jasny / Ciemny / Automatyczny.
+    ThemeCards {
+        options: Vec<String>,
+        selected: usize,
+        actions: Vec<Action>,
+    },
+    /// Podgląd motywu (mini-okno) ze przełącznikiem podglądu.
     ThemePreview {
         accent: Accent,
         icons: Vec<IconName>,
+        on: bool,
     },
+    /// Wiersz z chevronem po prawej (podstrona / szczegóły).
+    Chevron,
     /// Miniatura tapety z zaznaczeniem.
     Wallpaper {
         path: PathBuf,
         selected: bool,
+    },
+    /// Pozioma galeria tapet (szybki wybór).
+    WallpaperGallery {
+        tiles: Vec<WallpaperTile>,
+    },
+    /// Graficzny wybór krawędzi panelu (góra/dół/lewo/prawo).
+    PanelPosition {
+        options: Vec<String>,
+        selected: usize,
+        actions: Vec<Action>,
+    },
+    /// Graficzny wybór wyglądu panelu (klasyczny / pływający).
+    PanelLook {
+        options: Vec<String>,
+        selected: usize,
+        actions: Vec<Action>,
     },
     /// Okrągłe zdjęcie profilowe (albo inicjały, gdy nie ma pliku).
     Avatar {
@@ -514,6 +564,21 @@ pub enum Control {
         /// Indeks przycisku sugerowanego (`usize::MAX` = żaden).
         suggested: usize,
     },
+    /// Graficzny korektor: pionowe paski pasm (jak na konsoli mikserskiej).
+    Equalizer {
+        bands: [f32; BANDS],
+        /// Aktywnie przeciągane pasmo (podświetlenie).
+        active: Option<usize>,
+    },
+}
+
+/// Kafel tapety w galerii szybkiego wyboru (`path: None` = wbudowana grafika).
+#[derive(Debug, Clone)]
+pub struct WallpaperTile {
+    pub path: Option<PathBuf>,
+    pub label: String,
+    pub selected: bool,
+    pub action: Action,
 }
 
 /// Monitor na grafice układu (współrzędne logiczne z Selene).
@@ -526,6 +591,8 @@ pub struct MonitorTile {
     pub y: i32,
     pub enabled: bool,
     pub selected: bool,
+    /// Główny monitor (panel, launcher, nowe okna).
+    pub primary: bool,
 }
 
 /// Wiersz ustawień.
@@ -535,6 +602,15 @@ pub struct Row {
     pub subtitle: Option<String>,
     pub control: Control,
     pub action: Action,
+    /// Opcjonalny element wiodący po lewej (kafelek ikony albo krótki glif).
+    pub leading: Option<RowLeading>,
+}
+
+/// Element wiodący wiersza (np. ikona stylu, „Aa”, „{}”).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowLeading {
+    Icon(IconName),
+    Text(String),
 }
 
 /// Grupa ustawień.
@@ -553,6 +629,7 @@ fn row(title: impl Into<String>, control: Control, action: Action) -> Row {
         subtitle: None,
         control,
         action,
+        leading: None,
     }
 }
 
@@ -567,6 +644,7 @@ fn row_sub(
         subtitle: Some(subtitle.into()),
         control,
         action,
+        leading: None,
     }
 }
 
@@ -615,11 +693,7 @@ fn row_buttons(
 
 /// Wiersz otwierający podstronę (chevron po prawej, klik w cały wiersz).
 fn subpage_row(title: impl Into<String>, target: Page) -> Row {
-    row(
-        title,
-        Control::Value("›".to_owned()),
-        Action::GoToPage(target),
-    )
+    row(title, Control::Chevron, Action::GoToPage(target))
 }
 
 /// Grupa linków do podstron (np. „Więcej ustawień”).
@@ -813,19 +887,20 @@ fn appearance(app: &SettingsApp) -> Vec<Group> {
         ThemePreference::System => 2,
     };
 
-    let mut theme_rows = vec![
+    let theme_rows = vec![
         row_sub(
-            app.tr("Theme mode"),
-            app.tr("System colors are used when Auto is selected"),
-            Control::Segmented {
+            app.tr("System theme"),
+            app.tr("Choose the color mode of the system and applications"),
+            Control::ThemeCards {
                 options: mode,
                 selected: mode_selected,
                 actions: mode_actions,
             },
             Action::None,
         ),
-        row(
+        row_sub(
             app.tr("Accent color"),
+            app.tr("Used in the interface, highlights and active elements"),
             Control::Accents {
                 selected: Accent::ALL
                     .iter()
@@ -836,37 +911,44 @@ fn appearance(app: &SettingsApp) -> Vec<Group> {
             Action::None,
         ),
     ];
+
+    let mut style_rows = Vec::new();
     if !app.styles.is_empty() {
-        // Style są plikami `.theme` z katalogów użytkownika/systemu, więc lista
-        // bywa długa — wygodniej wybrać ją pickerem niż segmentami.
+        // Trzy motywy: Domyślny (wbudowany) + Pastel + Aurora. Każdy z nich
+        // reaguje na „Tryb motywu” (jasny / ciemny / auto) powyżej.
         let current = current_style
             .map(|style| style.name.clone())
             .unwrap_or_else(|| app.tr("Default"));
-        theme_rows.push(row_sub(
-            app.tr("Style"),
-            current_style
-                .and_then(|style| style.description.clone())
-                .unwrap_or_else(|| app.tr("Choose a visual style for the whole environment")),
-            Control::Select { value: current },
-            Action::OpenPicker(PickerKind::Style),
-        ));
+        style_rows.push(
+            row_sub(
+                app.tr("Interface style"),
+                app.tr("Choose the visual style of components"),
+                Control::Select { value: current },
+                Action::OpenPicker(PickerKind::Style),
+            )
+            .icon(IconName::Layers),
+        );
     }
-    theme_rows.push(row_sub(
-        app.tr("Preview"),
-        app.tr("A live sample of the selected colors and icons"),
-        Control::ThemePreview {
-            accent: app.accent,
-            icons: vec![
-                IconName::Files,
-                IconName::Terminal,
-                IconName::Settings,
-                IconName::Globe,
-                IconName::Music,
-                IconName::Image,
-            ],
-        },
-        Action::None,
-    ));
+    style_rows.push(
+        row_sub(
+            app.tr("Preview"),
+            app.tr("Quick preview of the selected style and accent"),
+            Control::ThemePreview {
+                accent: app.accent,
+                icons: vec![
+                    IconName::Files,
+                    IconName::Terminal,
+                    IconName::Settings,
+                    IconName::Globe,
+                    IconName::Music,
+                    IconName::Image,
+                ],
+                on: app.appearance_preview,
+            },
+            Action::ToggleAppearancePreview,
+        )
+        .icon(IconName::Layers),
+    );
 
     let selected = IconTheme::ALL
         .iter()
@@ -887,13 +969,10 @@ fn appearance(app: &SettingsApp) -> Vec<Group> {
         IconName::Wifi,
         IconName::Moon,
     ];
-    let effective_icon_set = app.icons.effective_external();
-    let external = match &effective_icon_set {
-        Some(name) => libluna_core::icons::find_icon_set(name)
-            .map(|set| libluna_core::icons::icon_set_display_name(&set))
-            .unwrap_or_else(|| name.clone()),
-        None => app.tr("Vector icons (Luna)"),
-    };
+    let external = app
+        .external_icon_label
+        .clone()
+        .unwrap_or_else(|| app.tr("Vector icons (Luna)"));
     let theme_assets = current_style.map(|style| &style.assets);
     let mut supplied_assets = Vec::new();
     if let Some(assets) = theme_assets {
@@ -919,160 +998,22 @@ fn appearance(app: &SettingsApp) -> Vec<Group> {
             supplied_assets.join(", ")
         )
     };
-    theme_rows.push(row_sub(
-        app.tr("Theme components"),
-        asset_summary,
-        Control::None,
-        Action::None,
-    ));
+    style_rows.push(
+        row_sub(
+            app.tr("Theme components"),
+            asset_summary,
+            Control::Chevron,
+            Action::OpenInfo,
+        )
+        .icon(IconName::Component),
+    );
 
-    let dirs = libluna_core::icons::icon_search_dirs()
+    let dirs = app
+        .icon_dirs
         .iter()
         .map(|path| path.display().to_string())
         .collect::<Vec<_>>()
         .join(" · ");
-
-    let current_wallpaper = libluna_render::wallpaper::configured_path();
-    let mut wallpaper_rows = vec![row_sub(
-        app.tr("Desktop wallpaper"),
-        current_wallpaper
-            .as_ref()
-            .map(|path| path.display().to_string())
-            .unwrap_or_else(|| app.tr("Built-in graphic")),
-        Control::Button {
-            label: app.tr("Browse…"),
-            suggested: false,
-        },
-        Action::OpenDesktopWallpaperPicker,
-    )];
-    for path in app.wallpapers.iter().take(6) {
-        wallpaper_rows.push(row_sub(
-            wallpaper_label(path),
-            path.parent()
-                .map(|parent| parent.display().to_string())
-                .unwrap_or_default(),
-            Control::Wallpaper {
-                path: path.clone(),
-                selected: current_wallpaper.as_deref() == Some(path.as_path()),
-            },
-            Action::SetDesktopWallpaperPath(path.clone()),
-        ));
-    }
-    if current_wallpaper.is_some() {
-        wallpaper_rows.push(row(
-            app.tr("Built-in wallpaper"),
-            Control::Button {
-                label: app.tr("Restore"),
-                suggested: false,
-            },
-            Action::ClearDesktopWallpaper,
-        ));
-    }
-
-    let mut desktop_rows = Vec::new();
-    for (index, folder) in app.desktop.folders.iter().enumerate() {
-        let label = folder
-            .file_name()
-            .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_else(|| folder.display().to_string());
-        desktop_rows.push(row_sub(
-            label,
-            folder.display().to_string(),
-            Control::Button {
-                label: app.tr("Remove"),
-                suggested: false,
-            },
-            Action::RemoveDesktopFolder(index),
-        ));
-    }
-    desktop_rows.push(row_sub(
-        app.tr("Desktop folders"),
-        app.tr("Folders whose contents are shown on the desktop"),
-        Control::Button {
-            label: app.tr("Add folder…"),
-            suggested: false,
-        },
-        Action::AddDesktopFolder,
-    ));
-    desktop_rows.push(row_sub(
-        app.tr("Show icon labels"),
-        app.tr("File names under the icons"),
-        Control::Switch(app.desktop.labels),
-        Action::SetDesktopLabels(!app.desktop.labels),
-    ));
-    let sizes = [48u32, 64, 80, 96];
-    desktop_rows.push(row_sub(
-        app.tr("Desktop icon size"),
-        app.tr("Size of files, folders and shortcuts"),
-        Control::Segmented {
-            options: sizes.iter().map(|size| format!("{size} px")).collect(),
-            selected: sizes
-                .iter()
-                .position(|size| (*size as f32 - app.desktop.icon_size).abs() < 1.0)
-                .unwrap_or(1),
-            actions: sizes
-                .iter()
-                .map(|size| Action::SetDesktopIconSize(*size))
-                .collect(),
-        },
-        Action::None,
-    ));
-
-    let panel_rows = vec![
-        row_sub(
-            app.tr("Position"),
-            app.tr("Where the panel sits on the screen"),
-            Control::Segmented {
-                options: vec![
-                    app.tr("Top"),
-                    app.tr("Bottom"),
-                    app.tr("Left"),
-                    app.tr("Right"),
-                ],
-                selected: PanelPosition::ALL
-                    .iter()
-                    .position(|position| *position == app.panel.position)
-                    .unwrap_or(0),
-                actions: PanelPosition::ALL
-                    .iter()
-                    .map(|position| Action::SetPanelPosition(*position))
-                    .collect(),
-            },
-            Action::None,
-        ),
-        row_sub(
-            app.tr("Panel look"),
-            app.tr("A full-width bar or a floating rounded bar"),
-            Control::Segmented {
-                options: vec![app.tr("Luna"), app.tr("Floating")],
-                selected: match app.panel.look {
-                    PanelLook::Luna => 0,
-                    PanelLook::Floating => 1,
-                },
-                actions: vec![
-                    Action::SetPanelLook(PanelLook::Luna),
-                    Action::SetPanelLook(PanelLook::Floating),
-                ],
-            },
-            Action::None,
-        ),
-        row_sub(
-            app.tr("Tray"),
-            app.tr("Show only icons or icon with the application name"),
-            Control::Segmented {
-                options: vec![app.tr("Icons"), app.tr("Icon and name")],
-                selected: match app.panel.tray {
-                    TrayStyle::Icons => 0,
-                    TrayStyle::IconsAndLabels => 1,
-                },
-                actions: vec![
-                    Action::SetTrayStyle(TrayStyle::Icons),
-                    Action::SetTrayStyle(TrayStyle::IconsAndLabels),
-                ],
-            },
-            Action::None,
-        ),
-    ];
 
     let font_name = if app.font_name.is_empty() {
         app.tr("System default")
@@ -1090,13 +1031,15 @@ fn appearance(app: &SettingsApp) -> Vec<Group> {
             app.tr("Used by the panel, windows and applications"),
             Control::Select { value: font_name },
             Action::OpenPicker(PickerKind::Font),
-        ),
+        )
+        .glyph("Aa"),
         row_sub(
             app.tr("Monospace font"),
             app.tr("Used by the code editor, terminal and logs"),
             Control::Select { value: mono_name },
             Action::OpenPicker(PickerKind::MonoFont),
-        ),
+        )
+        .glyph("{}"),
         row_sub(
             app.tr("Install from disk"),
             app.tr("Add a .ttf or .otf file and use it right away"),
@@ -1105,16 +1048,22 @@ fn appearance(app: &SettingsApp) -> Vec<Group> {
                 suggested: false,
             },
             Action::OpenPicker(PickerKind::FontFile),
-        ),
+        )
+        .icon(IconName::Download),
     ];
 
     let cursor_assets = current_style.and_then(|style| style.assets.cursor_theme.as_ref());
-    let cursor_theme_value = match (&app.cursor.theme, cursor_assets) {
-        (Some(name), _) => libluna_core::cursor::find_cursor_theme(name)
-            .and_then(|theme| theme.title)
+    let cursor_theme_value = match &app.cursor.theme {
+        Some(name) => app
+            .cursor_themes
+            .iter()
+            .find(|theme| &theme.name == name)
+            .and_then(|theme| theme.title.clone())
             .unwrap_or_else(|| name.clone()),
-        (None, Some(_)) => format!("{} ({})", app.tr("Theme default"), app.tr("from theme")),
-        (None, None) => app.tr("System default"),
+        None if cursor_assets.is_some() => {
+            format!("{} ({})", app.tr("Theme default"), app.tr("from theme"))
+        }
+        None => app.tr("System default"),
     };
     let cursor_size = app.cursor.size.unwrap_or(24);
     let cursor_sizes = [16u32, 20, 24, 32, 40, 48];
@@ -1160,16 +1109,13 @@ fn appearance(app: &SettingsApp) -> Vec<Group> {
             value: decorations_label,
         },
         Action::OpenPicker(PickerKind::Decorations),
-    )];
+    )
+    .icon(IconName::Desktop)];
 
     vec![
-        group(app.tr("Theme"), theme_rows),
+        group(String::new(), theme_rows),
+        group(String::new(), style_rows),
         group(app.tr("Fonts"), font_rows),
-        group(app.tr("Cursor"), cursor_rows),
-        group(app.tr("Wallpaper"), wallpaper_rows),
-        group(app.tr("Desktop"), desktop_rows),
-        group(app.tr("Panel"), panel_rows),
-        group(app.tr("Windows"), windows_rows),
         group(
             app.tr("Icons"),
             vec![
@@ -1182,21 +1128,20 @@ fn appearance(app: &SettingsApp) -> Vec<Group> {
                         actions,
                     },
                     Action::None,
-                ),
+                )
+                .icon(IconName::Palette),
                 row_sub(
                     app.tr("External icon set"),
                     app.tr("Global for the whole environment; installed in the icon directories below"),
                     Control::Select { value: external },
                     Action::OpenPicker(PickerKind::IconSet),
-                ),
+                )
+                .icon(IconName::Globe),
                 row(app.tr("Preview"), Control::IconStrip(preview), Action::None),
             ],
         ),
-        subpages(
-            app.tr("More settings"),
-            &[Page::Login, Page::LockScreen, Page::Workspaces],
-            &app.i18n().borrow(),
-        ),
+        group(app.tr("Cursor"), cursor_rows),
+        group(app.tr("Windows"), windows_rows),
         info_group(
             app.tr("Information"),
             vec![
@@ -1268,7 +1213,7 @@ fn memory_usage() -> Option<(u64, u64)> {
 }
 
 /// Formatuje bajty w jednostkach dziesiętnych (KB, MB, GB, TB).
-fn format_bytes(bytes: u64) -> String {
+pub fn format_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut value = bytes as f64;
     let mut unit = 0;
@@ -1283,74 +1228,193 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-/// Strona „Ogólne”: konto, język i czas, sesja oraz skróty do podstron.
+/// Strona „Ogólne”: pulpit, tapeta i panel (z podglądem na żywo).
 fn general(app: &SettingsApp) -> Vec<Group> {
-    let language_name = app
-        .languages
-        .iter()
-        .find(|(code, _)| *code == app.language)
-        .map(|(code, name)| format!("{name} ({code})"))
-        .unwrap_or_else(|| app.language.clone());
-    let locale = app.region.effective_locale();
-    let timezone = app.region.effective_timezone();
+    let current_wallpaper = app.desktop_wallpaper.clone();
+
+    // Szybki wybór: wbudowana grafika + aktualna tapeta + propozycje z systemu.
+    let mut tiles = vec![WallpaperTile {
+        path: None,
+        label: app.tr("Built-in wallpaper"),
+        selected: current_wallpaper.is_none(),
+        action: Action::ClearDesktopWallpaper,
+    }];
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(current) = &current_wallpaper {
+        candidates.push(current.clone());
+    }
+    for path in app.wallpapers.iter() {
+        if !candidates.contains(path) {
+            candidates.push(path.clone());
+        }
+    }
+    for path in candidates.into_iter().take(3) {
+        let selected = current_wallpaper.as_deref() == Some(path.as_path());
+        let label = path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| wallpaper_label(&path));
+        tiles.push(WallpaperTile {
+            label,
+            path: Some(path.clone()),
+            selected,
+            action: Action::SetDesktopWallpaperPath(path),
+        });
+    }
+
+    let wallpaper_rows = vec![
+        row_sub(
+            app.tr("Desktop wallpaper"),
+            current_wallpaper
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| app.tr("Built-in graphic")),
+            Control::Button {
+                label: app.tr("Browse…"),
+                suggested: true,
+            },
+            Action::BrowseDesktopWallpaper,
+        )
+        .icon(IconName::Image),
+        row_sub(
+            app.tr("Quick pick"),
+            app.tr("Pick a wallpaper from your pictures and system collections"),
+            Control::WallpaperGallery { tiles },
+            Action::None,
+        ),
+    ];
+
+    let mut desktop_rows = Vec::new();
+    for (index, folder) in app.desktop.folders.iter().enumerate() {
+        let label = folder
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| folder.display().to_string());
+        desktop_rows.push(
+            row_sub(
+                label,
+                folder.display().to_string(),
+                Control::Button {
+                    label: app.tr("Remove"),
+                    suggested: false,
+                },
+                Action::RemoveDesktopFolder(index),
+            )
+            .icon(IconName::Folder),
+        );
+    }
+    desktop_rows.push(
+        row_sub(
+            app.tr("Desktop folders"),
+            app.tr("Folders whose contents are shown on the desktop"),
+            Control::Button {
+                label: app.tr("Add folder…"),
+                suggested: false,
+            },
+            Action::AddDesktopFolder,
+        )
+        .icon(IconName::Folder),
+    );
+    desktop_rows.push(
+        row_sub(
+            app.tr("Show icon labels"),
+            app.tr("File names under the icons"),
+            Control::Switch(app.desktop.labels),
+            Action::SetDesktopLabels(!app.desktop.labels),
+        )
+        .icon(IconName::Desktop),
+    );
+    let sizes = [48u32, 64, 80, 96];
+    desktop_rows.push(
+        row_sub(
+            app.tr("Desktop icon size"),
+            app.tr("Size of files, folders and shortcuts"),
+            Control::Segmented {
+                options: sizes.iter().map(|size| format!("{size} px")).collect(),
+                selected: sizes
+                    .iter()
+                    .position(|size| (*size as f32 - app.desktop.icon_size).abs() < 1.0)
+                    .unwrap_or(1),
+                actions: sizes
+                    .iter()
+                    .map(|size| Action::SetDesktopIconSize(*size))
+                    .collect(),
+            },
+            Action::None,
+        )
+        .icon(IconName::Grid),
+    );
+
+    let panel_rows = vec![
+        row_sub(
+            app.tr("Position"),
+            app.tr("Where the panel sits on the screen"),
+            Control::PanelPosition {
+                options: vec![
+                    app.tr("Top"),
+                    app.tr("Bottom"),
+                    app.tr("Left"),
+                    app.tr("Right"),
+                ],
+                selected: PanelPosition::ALL
+                    .iter()
+                    .position(|position| *position == app.panel.position)
+                    .unwrap_or(0),
+                actions: PanelPosition::ALL
+                    .iter()
+                    .map(|position| Action::SetPanelPosition(*position))
+                    .collect(),
+            },
+            Action::None,
+        )
+        .icon(IconName::Monitor),
+        row_sub(
+            app.tr("Panel look"),
+            app.tr("A full-width bar or a floating rounded bar"),
+            Control::PanelLook {
+                options: vec![app.tr("Luna"), app.tr("Floating")],
+                selected: match app.panel.look {
+                    PanelLook::Luna => 0,
+                    PanelLook::Floating => 1,
+                },
+                actions: vec![
+                    Action::SetPanelLook(PanelLook::Luna),
+                    Action::SetPanelLook(PanelLook::Floating),
+                ],
+            },
+            Action::None,
+        )
+        .icon(IconName::Desktop),
+        row_sub(
+            app.tr("Tray"),
+            app.tr("Show only icons or icon with the application name"),
+            Control::Segmented {
+                options: vec![app.tr("Icons"), app.tr("Icon and name")],
+                selected: match app.panel.tray {
+                    TrayStyle::Icons => 0,
+                    TrayStyle::IconsAndLabels => 1,
+                },
+                actions: vec![
+                    Action::SetTrayStyle(TrayStyle::Icons),
+                    Action::SetTrayStyle(TrayStyle::IconsAndLabels),
+                ],
+            },
+            Action::None,
+        )
+        .icon(IconName::Grid),
+    ];
 
     vec![
-        group(
-            app.tr("Account"),
-            vec![
-                value_row(app.tr("User"), app.user.clone()),
-                value_row(app.tr("Hostname"), hostname(&app.i18n().borrow())),
-                value_row(app.tr("Operating system"), os_pretty_name()),
-            ],
-        ),
-        group(
-            app.tr("Language and time"),
-            vec![
-                row_sub(
-                    app.tr("Interface language"),
-                    app.tr("Applies immediately to all Luna apps"),
-                    Control::Select {
-                        value: language_name,
-                    },
-                    Action::OpenPicker(PickerKind::Language),
-                ),
-                row_sub(
-                    app.tr("Region and formats"),
-                    app.tr("Date, time and number formats"),
-                    Control::Select { value: locale },
-                    Action::OpenPicker(PickerKind::Locale),
-                ),
-                row_sub(
-                    app.tr("Time zone"),
-                    app.tr("Used by the Luna clock (per session)"),
-                    Control::Select { value: timezone },
-                    Action::OpenPicker(PickerKind::Timezone),
-                ),
-                row_sub(
-                    app.tr("Automatic time"),
-                    app.tr("Synchronize the clock over the network (NTP)"),
-                    Control::Switch(app.ntp.unwrap_or(false)),
-                    Action::ToggleNtp,
-                ),
-            ],
-        ),
-        group(
-            app.tr("Session"),
-            vec![idle_row(
-                app.tr("Lock after inactivity"),
-                app.tr("The lock screen appears when there is no keyboard or mouse input"),
-                app.idle.lock_secs,
-                Action::SetIdleLock,
-            )],
-        ),
+        group(app.tr("Wallpaper"), wallpaper_rows),
+        group(app.tr("Panel"), panel_rows),
+        group(app.tr("Desktop"), desktop_rows),
         subpages(
             app.tr("More settings"),
             &[
-                Page::Users,
-                Page::Language,
+                Page::Workspaces,
+                Page::Login,
+                Page::LockScreen,
                 Page::DefaultApps,
-                Page::Accessibility,
-                Page::Security,
             ],
             &app.i18n().borrow(),
         ),
@@ -1771,7 +1835,8 @@ fn lock_screen(app: &SettingsApp) -> Vec<Group> {
                         actions: mode_actions,
                     },
                     Action::None,
-                ),
+                )
+                .icon(IconName::Brightness),
                 row(
                     app.tr("Accent color"),
                     Control::Accents {
@@ -1779,12 +1844,14 @@ fn lock_screen(app: &SettingsApp) -> Vec<Group> {
                         target: AccentTarget::Lock,
                     },
                     Action::None,
-                ),
+                )
+                .icon(IconName::Palette),
                 row(
                     app.tr("Show clock"),
                     Control::Switch(app.lock.show_clock),
                     Action::ToggleLockClock,
-                ),
+                )
+                .icon(IconName::Clock),
             ],
         ),
         group(
@@ -1795,13 +1862,15 @@ fn lock_screen(app: &SettingsApp) -> Vec<Group> {
                     app.tr("The same wallpaper as the desktop, dimmed"),
                     Control::Check(app.lock.wallpaper == LockWallpaper::Desktop),
                     Action::SetLockWallpaper(LockWallpaper::Desktop),
-                ),
+                )
+                .icon(IconName::Image),
                 row_sub(
                     app.tr("Solid color"),
                     app.tr("No image — a quiet, dark background"),
                     Control::Check(app.lock.wallpaper == LockWallpaper::None),
                     Action::SetLockWallpaper(LockWallpaper::None),
-                ),
+                )
+                .icon(IconName::Moon),
             ],
         ),
         group(
@@ -1811,7 +1880,8 @@ fn lock_screen(app: &SettingsApp) -> Vec<Group> {
                 app.tr("The lock screen appears when there is no keyboard or mouse input"),
                 app.idle.lock_secs,
                 Action::SetIdleLock,
-            )],
+            )
+            .icon(IconName::Lock)],
         ),
         info_group(
             app.tr("Configuration"),
@@ -1846,11 +1916,14 @@ fn workspaces(app: &SettingsApp) -> Vec<Group> {
 
     let mut name_rows = Vec::new();
     for index in 0..app.workspace_layout.count() {
-        name_rows.push(row(
-            app.tr_args("Workspace {n}", &[("n", &(index + 1).to_string())]),
-            Control::Value(app.workspace_layout.name(index)),
-            Action::EditWorkspaceName(index),
-        ));
+        name_rows.push(
+            row(
+                app.tr_args("Workspace {n}", &[("n", &(index + 1).to_string())]),
+                Control::Value(app.workspace_layout.name(index)),
+                Action::EditWorkspaceName(index),
+            )
+            .icon(IconName::Desktop),
+        );
     }
 
     vec![
@@ -1866,19 +1939,22 @@ fn workspaces(app: &SettingsApp) -> Vec<Group> {
                         actions,
                     },
                     Action::None,
-                ),
+                )
+                .icon(IconName::Grid),
                 row_sub(
                     app.tr("Switch at screen corners"),
                     app.tr("Bottom corners change the current workspace"),
                     Control::Switch(app.workspace_layout.corner_switch()),
                     Action::ToggleWorkspaceCorner,
-                ),
+                )
+                .icon(IconName::Monitor),
                 row_sub(
                     app.tr("Overview at the top-left corner"),
                     app.tr("Shows the same view as Super+Tab"),
                     Control::Switch(app.workspace_layout.overview_corner()),
                     Action::ToggleOverviewCorner,
-                ),
+                )
+                .icon(IconName::Layers),
             ],
         ),
         group(app.tr("Names"), name_rows),
@@ -1920,7 +1996,8 @@ fn login(app: &SettingsApp) -> Vec<Group> {
                 actions: mode_actions,
             },
             Action::None,
-        ),
+        )
+        .icon(IconName::Brightness),
         row(
             app.tr("Accent color"),
             Control::Accents {
@@ -1928,12 +2005,14 @@ fn login(app: &SettingsApp) -> Vec<Group> {
                 target: AccentTarget::Greeter,
             },
             Action::None,
-        ),
+        )
+        .icon(IconName::Palette),
         row(
             app.tr("Show clock"),
             Control::Switch(app.greeter.show_clock),
             Action::ToggleGreeterClock,
-        ),
+        )
+        .icon(IconName::Clock),
     ];
 
     // Tapety: gradient + wykryte pliki PNG. Greeter dekoduje wyłącznie PNG.
@@ -1942,29 +2021,36 @@ fn login(app: &SettingsApp) -> Vec<Group> {
         app.tr("No image — a subtle accent glow"),
         Control::Check(app.greeter.wallpaper.is_none()),
         Action::ClearGreeterWallpaper,
-    )];
+    )
+    .icon(IconName::Moon)];
 
-    if let Some(desktop) = libluna_render::wallpaper::configured_path() {
-        wallpaper_rows.push(row_sub(
-            app.tr("Desktop wallpaper"),
-            desktop.display().to_string(),
-            Control::Button {
-                label: app.tr("Use"),
-                suggested: false,
-            },
-            Action::UseDesktopWallpaper,
-        ));
+    if let Some(desktop) = app.desktop_wallpaper.clone() {
+        wallpaper_rows.push(
+            row_sub(
+                app.tr("Desktop wallpaper"),
+                desktop.display().to_string(),
+                Control::Button {
+                    label: app.tr("Use"),
+                    suggested: false,
+                },
+                Action::UseDesktopWallpaper,
+            )
+            .icon(IconName::Image),
+        );
     }
 
-    wallpaper_rows.push(row_sub(
-        app.tr("Choose from disk"),
-        app.tr("Pick any PNG image from your computer"),
-        Control::Button {
-            label: app.tr("Browse…"),
-            suggested: false,
-        },
-        Action::OpenWallpaperPicker,
-    ));
+    wallpaper_rows.push(
+        row_sub(
+            app.tr("Choose from disk"),
+            app.tr("Pick any PNG image from your computer"),
+            Control::Button {
+                label: app.tr("Browse…"),
+                suggested: false,
+            },
+            Action::BrowseGreeterWallpaper,
+        )
+        .icon(IconName::Folder),
+    );
 
     if app.wallpapers.is_empty() {
         wallpaper_rows.push(info_row(
@@ -1974,17 +2060,20 @@ fn login(app: &SettingsApp) -> Vec<Group> {
     } else {
         for (index, path) in app.wallpapers.iter().enumerate() {
             let selected = app.greeter.wallpaper.as_deref() == Some(path.as_path());
-            wallpaper_rows.push(row_sub(
-                wallpaper_label(path),
-                path.parent()
-                    .map(|parent| parent.display().to_string())
-                    .unwrap_or_default(),
-                Control::Wallpaper {
-                    path: path.clone(),
-                    selected,
-                },
-                Action::SetGreeterWallpaper(index),
-            ));
+            wallpaper_rows.push(
+                row_sub(
+                    wallpaper_label(path),
+                    path.parent()
+                        .map(|parent| parent.display().to_string())
+                        .unwrap_or_default(),
+                    Control::Wallpaper {
+                        path: path.clone(),
+                        selected,
+                    },
+                    Action::SetGreeterWallpaper(index),
+                )
+                .icon(IconName::Image),
+            );
         }
     }
 
@@ -2010,7 +2099,8 @@ fn login(app: &SettingsApp) -> Vec<Group> {
                 suggested: true,
             },
             Action::ApplyGreeter,
-        ),
+        )
+        .icon(IconName::Save),
         info_row(
             app.tr("Changes require administrator approval"),
             app.tr("The sign-in screen runs as a separate user"),
@@ -2032,7 +2122,7 @@ fn login(app: &SettingsApp) -> Vec<Group> {
 }
 
 /// Czytelna nazwa tapety: `katalog/plik.png`.
-fn wallpaper_label(path: &Path) -> String {
+pub(crate) fn wallpaper_label(path: &Path) -> String {
     let file = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -2119,14 +2209,16 @@ fn network(app: &SettingsApp) -> Vec<Group> {
             } else {
                 app.tr("Unavailable")
             },
-        ),
+        )
+        .icon(IconName::Globe),
         value_row(
             app.tr("Connectivity"),
             app.tr(snapshot.connectivity.label()),
-        ),
+        )
+        .icon(IconName::Wifi),
     ];
     if let Some(error) = &snapshot.error {
-        status_rows.push(info_row(app.tr("Network error"), error.clone()));
+        status_rows.push(info_row(app.tr("Network error"), error.clone()).icon(IconName::Info));
     }
 
     let mut wired_rows = Vec::new();
@@ -2142,23 +2234,30 @@ fn network(app: &SettingsApp) -> Vec<Group> {
             format!("{} ({})", device.interface, device.driver)
         };
         let connected = device.state.is_connected();
-        wired_rows.push(row_sub(
-            title,
-            subtitle,
-            Control::Button {
-                label: if connected {
-                    app.tr("Disconnect")
-                } else {
-                    app.tr("Connect")
+        wired_rows.push(
+            row_sub(
+                title,
+                subtitle,
+                Control::Button {
+                    label: if connected {
+                        app.tr("Disconnect")
+                    } else {
+                        app.tr("Connect")
+                    },
+                    suggested: false,
                 },
-                suggested: false,
-            },
-            if connected {
-                Action::DisconnectDevice(device.path.clone())
+                if connected {
+                    Action::DisconnectDevice(device.path.clone())
+                } else {
+                    Action::ConnectEthernet(device.path.clone())
+                },
+            )
+            .icon(if connected {
+                IconName::Star
             } else {
-                Action::ConnectEthernet(device.path.clone())
-            },
-        ));
+                IconName::Globe
+            }),
+        );
         let wired = device.wired.clone().unwrap_or_default();
         let summary = if wired.is_dhcp() {
             app.tr("Automatic (DHCP)")
@@ -2167,15 +2266,18 @@ fn network(app: &SettingsApp) -> Vec<Group> {
         } else {
             wired.address.clone()
         };
-        wired_rows.push(row_sub(
-            app.tr("IPv4 configuration"),
-            summary,
-            Control::Button {
-                label: app.tr("Edit…"),
-                suggested: false,
-            },
-            Action::OpenWiredEditor(device.path.clone()),
-        ));
+        wired_rows.push(
+            row_sub(
+                app.tr("IPv4 configuration"),
+                summary,
+                Control::Button {
+                    label: app.tr("Edit…"),
+                    suggested: false,
+                },
+                Action::OpenWiredEditor(device.path.clone()),
+            )
+            .icon(IconName::Sliders),
+        );
         if !wired.is_dhcp() {
             if !wired.gateway.is_empty() {
                 wired_rows.push(value_row(app.tr("Gateway"), wired.gateway.clone()));
@@ -2203,7 +2305,8 @@ fn network(app: &SettingsApp) -> Vec<Group> {
         app.tr("Wireless networks are managed by NetworkManager"),
         Control::Switch(snapshot.wifi_enabled),
         Action::ToggleWifi,
-    )];
+    )
+    .icon(IconName::Wifi)];
     if snapshot.wifi_enabled {
         if snapshot.wifi.is_empty() {
             wifi_rows.push(info_row(
@@ -2248,7 +2351,13 @@ fn network(app: &SettingsApp) -> Vec<Group> {
                         known: net.known,
                     }
                 };
-                wifi_rows.push(row_sub(net.ssid.clone(), subtitle, control, action));
+                wifi_rows.push(row_sub(net.ssid.clone(), subtitle, control, action).icon(
+                    if net.active {
+                        IconName::Star
+                    } else {
+                        IconName::Wifi
+                    },
+                ));
             }
         }
         if let Some(active) = snapshot.active_wifi() {
@@ -2257,43 +2366,55 @@ fn network(app: &SettingsApp) -> Vec<Group> {
                 .iter()
                 .find(|known| known.ssid == active.ssid)
             {
-                wifi_rows.push(row_sub(
-                    app.tr("Connect automatically"),
-                    active.ssid.clone(),
-                    Control::Switch(known.autoconnect),
-                    Action::SetAutoconnect {
-                        profile: known.profile.clone(),
-                        enabled: !known.autoconnect,
-                    },
-                ));
+                wifi_rows.push(
+                    row_sub(
+                        app.tr("Connect automatically"),
+                        active.ssid.clone(),
+                        Control::Switch(known.autoconnect),
+                        Action::SetAutoconnect {
+                            profile: known.profile.clone(),
+                            enabled: !known.autoconnect,
+                        },
+                    )
+                    .icon(IconName::Wifi),
+                );
             }
-            wifi_rows.push(row_sub(
-                app.tr("Forget this network"),
-                active.ssid.clone(),
+            wifi_rows.push(
+                row_sub(
+                    app.tr("Forget this network"),
+                    active.ssid.clone(),
+                    Control::Button {
+                        label: app.tr("Forget"),
+                        suggested: false,
+                    },
+                    Action::ForgetWifi(active.ssid.clone()),
+                )
+                .icon(IconName::Trash),
+            );
+        }
+        wifi_rows.push(
+            row_sub(
+                app.tr("Hidden network"),
+                app.tr("Join a network that does not broadcast its name"),
                 Control::Button {
-                    label: app.tr("Forget"),
+                    label: app.tr("Join…"),
                     suggested: false,
                 },
-                Action::ForgetWifi(active.ssid.clone()),
-            ));
-        }
-        wifi_rows.push(row_sub(
-            app.tr("Hidden network"),
-            app.tr("Join a network that does not broadcast its name"),
-            Control::Button {
-                label: app.tr("Join…"),
-                suggested: false,
-            },
-            Action::OpenHiddenNetwork,
-        ));
-        wifi_rows.push(row(
-            app.tr("Scan again"),
-            Control::Button {
-                label: app.tr("Refresh"),
-                suggested: false,
-            },
-            Action::RefreshWifi,
-        ));
+                Action::OpenHiddenNetwork,
+            )
+            .icon(IconName::Plus),
+        );
+        wifi_rows.push(
+            row(
+                app.tr("Scan again"),
+                Control::Button {
+                    label: app.tr("Refresh"),
+                    suggested: false,
+                },
+                Action::RefreshWifi,
+            )
+            .icon(IconName::Refresh),
+        );
     } else {
         wifi_rows.push(info_row(
             app.tr("Wi-Fi is off"),
@@ -2320,6 +2441,7 @@ fn network(app: &SettingsApp) -> Vec<Group> {
                 },
                 Action::ForgetProfile(known.profile.clone()),
             )
+            .icon(IconName::Wifi)
         })
         .collect();
 
@@ -2390,17 +2512,26 @@ fn vpn_group(app: &SettingsApp) -> Group {
                 ],
             )
         };
-        rows.push(row_buttons(profile.name.clone(), subtitle, labels, actions));
+        rows.push(
+            row_buttons(profile.name.clone(), subtitle, labels, actions).icon(if profile.active {
+                IconName::Star
+            } else {
+                IconName::Lock
+            }),
+        );
     }
-    rows.push(row_sub(
-        app.tr("Import VPN profile"),
-        app.tr("OpenVPN (.ovpn) or WireGuard (.conf) — imported by NetworkManager"),
-        Control::Button {
-            label: app.tr("Import…"),
-            suggested: false,
-        },
-        Action::OpenVpnImport,
-    ));
+    rows.push(
+        row_sub(
+            app.tr("Import VPN profile"),
+            app.tr("OpenVPN (.ovpn) or WireGuard (.conf) — imported by NetworkManager"),
+            Control::Button {
+                label: app.tr("Import…"),
+                suggested: false,
+            },
+            Action::OpenVpnImport,
+        )
+        .icon(IconName::Plus),
+    );
     group(app.tr("VPN"), rows)
 }
 
@@ -2443,7 +2574,8 @@ fn input(app: &SettingsApp) -> Vec<Group> {
                         actions: delays.iter().copied().map(Action::SetRepeatDelay).collect(),
                     },
                     Action::None,
-                ),
+                )
+                .icon(IconName::Keyboard),
                 row_sub(
                     app.tr("Key repeat speed"),
                     app.tr("Repeats per second while a key is held"),
@@ -2453,7 +2585,8 @@ fn input(app: &SettingsApp) -> Vec<Group> {
                         actions: rates.iter().copied().map(Action::SetRepeatRate).collect(),
                     },
                     Action::None,
-                ),
+                )
+                .icon(IconName::Keyboard),
             ],
         ),
         group(
@@ -2463,7 +2596,8 @@ fn input(app: &SettingsApp) -> Vec<Group> {
                 app.tr("Move content in the direction of your fingers"),
                 Control::Switch(app.input.natural_scroll()),
                 Action::ToggleNaturalScroll,
-            )],
+            )
+            .icon(IconName::Sliders)],
         ),
         group(
             app.tr("In development"),
@@ -2471,17 +2605,14 @@ fn input(app: &SettingsApp) -> Vec<Group> {
                 info_row(
                     app.tr("Tap to click"),
                     app.tr("Tap-to-click and touchpad gestures are planned after the beta"),
-                ),
+                )
+                .icon(IconName::Info),
                 info_row(
                     app.tr("Pointer speed"),
                     app.tr("Pointer acceleration is not configurable yet"),
-                ),
+                )
+                .icon(IconName::Info),
             ],
-        ),
-        subpages(
-            app.tr("More settings"),
-            &[Page::Shortcuts],
-            &app.i18n().borrow(),
         ),
         info_group(
             app.tr("Configuration"),
@@ -2518,34 +2649,64 @@ fn displays(app: &SettingsApp) -> Vec<Group> {
     }
 
     let selected = app.selected_monitor.min(app.monitors.len() - 1);
-    let monitor_rows = app
+    let primary = app.primary_monitor_index();
+    let mut monitor_rows = app
         .monitors
         .iter()
         .enumerate()
         .map(|(index, monitor)| {
+            let is_primary = primary == Some(index);
             row_sub(
                 monitor.name.clone(),
-                monitor_subtitle(monitor, &app.i18n().borrow()),
+                monitor_subtitle(monitor, &app.i18n().borrow(), is_primary),
                 Control::Check(index == selected),
                 Action::SelectMonitor(index),
             )
+            .icon(if is_primary {
+                IconName::Star
+            } else {
+                IconName::Monitor
+            })
         })
         .collect::<Vec<_>>();
 
-    let layout_rows = vec![
-        info_row(
-            app.tr("Monitor arrangement"),
-            app.tr("Drag screens in the picture above; positions snap to edges and are saved immediately"),
-        ),
-        row(
-            app.tr("Auto arrange"),
-            Control::Button {
-                label: app.tr("Arrange"),
-                suggested: false,
+    let selected_is_primary = primary == Some(selected);
+    let primary_name = primary
+        .and_then(|index| app.monitors.get(index))
+        .map(|monitor| monitor.name.clone())
+        .unwrap_or_else(|| app.tr("Not selected"));
+    monitor_rows.push(
+        row_sub(
+            app.tr("Primary monitor"),
+            format!(
+                "{} — {}",
+                primary_name,
+                app.tr("Panel, launcher and new windows open on this screen")
+            ),
+            if selected_is_primary {
+                Control::Value(app.tr("Primary"))
+            } else {
+                Control::Button {
+                    label: app.tr("Set as primary"),
+                    suggested: true,
+                }
             },
-            Action::AutoArrangeMonitors,
-        ),
-    ];
+            if selected_is_primary {
+                Action::None
+            } else {
+                Action::SetPrimaryMonitor(selected)
+            },
+        )
+        .icon(IconName::Star),
+    );
+    monitor_rows.push(row(
+        app.tr("Auto arrange"),
+        Control::Button {
+            label: app.tr("Arrange"),
+            suggested: false,
+        },
+        Action::AutoArrangeMonitors,
+    ));
 
     let monitor = &app.monitors[selected];
     let saved = app.displays.mode_for(&monitor.name);
@@ -2612,7 +2773,6 @@ fn displays(app: &SettingsApp) -> Vec<Group> {
     };
 
     vec![
-        group(app.tr("Layout"), layout_rows),
         group(app.tr("Monitors"), monitor_rows),
         group(app.tr("Mode"), mode_rows),
         group(app.tr("Color"), color_rows),
@@ -2702,8 +2862,11 @@ fn color_profiles_group(app: &SettingsApp) -> Group {
 }
 
 /// Krótki opis monitora do listy (rozmiar, Hz, liczba trybów, pozycja).
-fn monitor_subtitle(monitor: &Monitor, i18n: &LunaI18n) -> String {
+fn monitor_subtitle(monitor: &Monitor, i18n: &LunaI18n, primary: bool) -> String {
     let mut parts = Vec::new();
+    if primary {
+        parts.push(i18n.tr("Primary").to_owned());
+    }
     if monitor.width > 0 && monitor.height > 0 {
         parts.push(format!("{} × {}", monitor.width, monitor.height));
     }
@@ -2780,6 +2943,7 @@ fn sound(app: &SettingsApp) -> Vec<Group> {
             },
             Action::SetVolume(0),
         )
+        .icon(IconName::Volume)
     } else {
         row_sub(
             app.tr("Volume"),
@@ -2787,12 +2951,13 @@ fn sound(app: &SettingsApp) -> Vec<Group> {
             Control::Value(app.tr("Unavailable")),
             Action::None,
         )
+        .icon(IconName::Volume)
     };
 
     // ── Wyjście: lista sprzętowych urządzeń ──
     let mut output_rows = vec![
         volume_row,
-        row(app.tr("Mute"), Control::Switch(muted), Action::ToggleMute),
+        row(app.tr("Mute"), Control::Switch(muted), Action::ToggleMute).icon(IconName::Volume),
     ];
     if app.audio.sinks.is_empty() {
         output_rows.push(value_row(
@@ -2808,11 +2973,18 @@ fn sound(app: &SettingsApp) -> Vec<Group> {
             } else {
                 device.is_default
             };
-            output_rows.push(row(
-                device.description.clone(),
-                Control::Check(active),
-                Action::SetSink(device.id),
-            ));
+            output_rows.push(
+                row(
+                    device.description.clone(),
+                    Control::Check(active),
+                    Action::SetSink(device.id),
+                )
+                .icon(if active {
+                    IconName::Star
+                } else {
+                    IconName::Volume
+                }),
+            );
         }
     }
 
@@ -2832,6 +3004,11 @@ fn sound(app: &SettingsApp) -> Vec<Group> {
                     Control::Check(device.is_default),
                     Action::SetSource(device.id),
                 )
+                .icon(if device.is_default {
+                    IconName::Star
+                } else {
+                    IconName::Microphone
+                })
             })
             .collect()
     };
@@ -2848,7 +3025,8 @@ fn sound(app: &SettingsApp) -> Vec<Group> {
         },
         Control::Switch(app.eq.enabled),
         Action::ToggleEqualizer,
-    )];
+    )
+    .icon(IconName::Sliders)];
     if app.eq.enabled && app.eq_available {
         let detected = app.eq.detected_preset();
         let mut options: Vec<String> = Preset::ALL
@@ -2874,15 +3052,57 @@ fn sound(app: &SettingsApp) -> Vec<Group> {
                 options.len() - 1
             }
         };
-        eq_rows.push(row(
-            app.tr("Preset"),
-            Control::Segmented {
-                options,
-                selected,
-                actions,
-            },
-            Action::None,
-        ));
+        eq_rows.push(
+            row(
+                app.tr("Preset"),
+                Control::Segmented {
+                    options,
+                    selected,
+                    actions,
+                },
+                Action::None,
+            )
+            .icon(IconName::Music),
+        );
+        eq_rows.push(
+            row_sub(
+                app.tr("Save as preset…"),
+                app.tr("Store the current curve under your own name"),
+                Control::Button {
+                    label: app.tr("Save"),
+                    suggested: false,
+                },
+                Action::SaveEqPreset,
+            )
+            .icon(IconName::Save),
+        );
+        let matching = app
+            .eq
+            .matching_custom_preset()
+            .map(|preset| preset.name.clone());
+        for preset in &app.eq.custom_presets {
+            let is_current = matching.as_deref() == Some(preset.name.as_str());
+            eq_rows.push(
+                row_sub(
+                    preset.name.clone(),
+                    if is_current {
+                        app.tr("Current curve")
+                    } else {
+                        app.tr("Saved preset")
+                    },
+                    Control::Buttons {
+                        labels: vec![app.tr("Use"), app.tr("Remove")],
+                        actions: vec![
+                            Action::ApplyEqPreset(preset.name.clone()),
+                            Action::DeleteEqPreset(preset.name.clone()),
+                        ],
+                        suggested: if is_current { 0 } else { usize::MAX },
+                    },
+                    Action::None,
+                )
+                .icon(IconName::Star),
+            );
+        }
         eq_rows.push(row_sub(
             app.tr("Preamp"),
             format!("{:+.1} dB", app.eq.preamp),
@@ -2892,17 +3112,18 @@ fn sound(app: &SettingsApp) -> Vec<Group> {
             },
             Action::None,
         ));
-        for (index, (label, gain)) in BAND_LABELS.iter().zip(app.eq.bands.iter()).enumerate() {
-            eq_rows.push(row_sub(
-                (*label).to_owned(),
-                format!("{gain:+.1} dB"),
-                Control::Slider {
-                    kind: SliderKind::EqBand(index),
-                    value: SliderKind::eq_position(*gain),
+        eq_rows.push(
+            row_sub(
+                app.tr("Bands"),
+                app.tr("Drag a band up or down to change its gain"),
+                Control::Equalizer {
+                    bands: app.eq.bands,
+                    active: app.eq_drag.map(|(index, _)| index),
                 },
                 Action::None,
-            ));
-        }
+            )
+            .icon(IconName::Sliders),
+        );
         if app.eq.max_boost() > 0.0 && app.eq.preamp >= 0.0 {
             eq_rows.push(row_sub(
                 app.tr("Clipping protection"),
@@ -2942,15 +3163,22 @@ fn users(app: &SettingsApp) -> Vec<Group> {
             subtitle.push_str(" · ");
             subtitle.push_str(&app.tr("Current account"));
         }
-        rows.push(row_sub(
-            account.display_name().to_owned(),
-            subtitle,
-            Control::Button {
-                label: app.tr("Change password"),
-                suggested: false,
-            },
-            Action::OpenPasswordChange(account.login.clone()),
-        ));
+        rows.push(
+            row_sub(
+                account.display_name().to_owned(),
+                subtitle,
+                Control::Button {
+                    label: app.tr("Change password"),
+                    suggested: false,
+                },
+                Action::OpenPasswordChange(account.login.clone()),
+            )
+            .icon(if account.current {
+                IconName::Star
+            } else {
+                IconName::User
+            }),
+        );
     }
 
     let current = app.accounts.iter().find(|account| account.current);
@@ -2988,18 +3216,92 @@ fn users(app: &SettingsApp) -> Vec<Group> {
             initials,
         },
         Action::OpenAvatarPicker,
-    )];
+    )
+    .icon(IconName::Image)];
     if app.avatar.is_some() {
-        profile.push(row_sub(
-            app.tr("Remove picture"),
-            app.tr("Return to the initials of your name"),
-            Control::Button {
-                label: app.tr("Remove"),
-                suggested: false,
-            },
-            Action::RemoveAvatar,
-        ));
+        profile.push(
+            row_sub(
+                app.tr("Remove picture"),
+                app.tr("Return to the initials of your name"),
+                Control::Button {
+                    label: app.tr("Remove"),
+                    suggested: false,
+                },
+                Action::RemoveAvatar,
+            )
+            .icon(IconName::Trash),
+        );
     }
+
+    // Klucze USB odblokowujące ekran blokady. W treści zostają tylko nośniki,
+    // klucze i akcje — opis działania, szyfrowania i zgody administratora jest
+    // w panelu Info (przycisk „i”), żeby sekcja nie zajmowała tyle miejsca.
+    let mut usb_rows: Vec<Row> = Vec::new();
+    for drive in &app.usb_drives {
+        let name = drive
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("USB")
+            .to_owned();
+        usb_rows.push(
+            row_sub(
+                app.tr_args("Create key on {name}", &[("name", &name)]),
+                drive.display().to_string(),
+                Control::Button {
+                    label: app.tr("Create key"),
+                    suggested: false,
+                },
+                Action::CreateUsbKey(drive.display().to_string()),
+            )
+            .icon(IconName::Save),
+        );
+    }
+    if app.usb_drives.is_empty() {
+        usb_rows.push(
+            info_row(
+                app.tr("No USB drive detected"),
+                app.tr("Connect and mount a USB drive to create an unlock key"),
+            )
+            .icon(IconName::Info),
+        );
+    }
+    for key in &app.usb_keys {
+        let subtitle = if key.is_active() {
+            format!("{}: {}", app.tr("Key ID"), key.id)
+        } else {
+            format!(
+                "{} · {}",
+                app.tr("Legacy format — recreate the key"),
+                key.id
+            )
+        };
+        usb_rows.push(
+            row_sub(
+                key.label.clone(),
+                subtitle,
+                Control::Button {
+                    label: app.tr("Remove"),
+                    suggested: false,
+                },
+                Action::RemoveUsbKey(key.id.clone()),
+            )
+            .icon(if key.is_active() {
+                IconName::Lock
+            } else {
+                IconName::Info
+            }),
+        );
+    }
+    if app.usb_keys.is_empty() {
+        usb_rows.push(
+            info_row(
+                app.tr("No USB unlock keys yet"),
+                app.tr("Keys are stored on a USB drive; only their hashes are saved here"),
+            )
+            .icon(IconName::Info),
+        );
+    }
+
     vec![
         group(app.tr("Profile picture"), profile),
         group(app.tr("Accounts"), rows),
@@ -3018,9 +3320,31 @@ fn users(app: &SettingsApp) -> Vec<Group> {
                     suggested: true,
                 },
                 Action::OpenAddAccount,
-            )],
+            )
+            .icon(IconName::Plus)],
         ),
+        group(app.tr("USB unlock key"), usb_rows),
         group(app.tr("Current account"), details),
+
+        info_group(
+            app.tr("USB unlock key"),
+            vec![
+                info_row(
+                    app.tr("USB unlock key"),
+                    app.tr(
+                        "Create a key on a USB drive; insert it to unlock the lock screen without a password",
+                    ),
+                ),
+                info_row(
+                    app.tr("Encrypted key"),
+                    app.tr("The key file on the USB drive is encrypted and tied to this computer; copying it does not reveal the secret"),
+                ),
+                info_row(
+                    app.tr("Administrator approval"),
+                    app.tr("Creating a USB unlock key requires administrator approval"),
+                ),
+            ],
+        ),
         info_group(
             app.tr("Account management"),
             vec![
@@ -3121,6 +3445,7 @@ fn bluetooth(app: &SettingsApp) -> Vec<Group> {
                         powered: !adapter.powered,
                     },
                 )
+                .icon(IconName::Bluetooth)
             })
             .collect();
         groups.push(group(app.tr("Adapter"), adapter_rows));
@@ -3142,7 +3467,8 @@ fn bluetooth(app: &SettingsApp) -> Vec<Group> {
                     adapter: adapter.path.clone(),
                     on: !adapter.discovering,
                 },
-            )],
+            )
+            .icon(IconName::Search)],
         ));
     }
 
@@ -3184,7 +3510,13 @@ fn bluetooth(app: &SettingsApp) -> Vec<Group> {
                 vec![Action::BluetoothPair(device.path.clone())],
             )
         };
-        device_rows.push(row_buttons(device.name.clone(), subtitle, labels, actions));
+        device_rows.push(
+            row_buttons(device.name.clone(), subtitle, labels, actions).icon(if device.connected {
+                IconName::Star
+            } else {
+                IconName::Bluetooth
+            }),
+        );
     }
     if device_rows.is_empty() {
         device_rows.push(info_row(
@@ -3342,6 +3674,43 @@ fn accessibility(app: &SettingsApp) -> Vec<Group> {
     ]
 }
 
+/// Ikona kategorii domyślnych aplikacji (spójna z hero).
+pub fn category_icon(index: usize) -> IconName {
+    match index {
+        0 => IconName::Globe,
+        1 => IconName::Mail,
+        2 => IconName::Folder,
+        3 => IconName::Image,
+        4 => IconName::Video,
+        5 => IconName::Music,
+        6 => IconName::Document,
+        7 => IconName::Edit,
+        _ => IconName::App,
+    }
+}
+
+/// Ikona wiersza skrótu klawiszowego.
+pub fn shortcut_action_icon(action: libluna_core::ShortcutAction) -> IconName {
+    use libluna_core::ShortcutAction;
+    match action {
+        ShortcutAction::Terminal => IconName::Terminal,
+        ShortcutAction::Launcher => IconName::Grid,
+        ShortcutAction::CloseWindow => IconName::Close,
+        ShortcutAction::Minimize => IconName::Minimize,
+        ShortcutAction::Maximize => IconName::Maximize,
+        ShortcutAction::RestoreWindow => IconName::Refresh,
+        ShortcutAction::Fullscreen => IconName::Maximize,
+        ShortcutAction::SnapLeft => IconName::ChevronLeft,
+        ShortcutAction::SnapRight => IconName::ChevronRight,
+        ShortcutAction::Overview | ShortcutAction::OverviewBackward => IconName::Layers,
+        ShortcutAction::CycleWindows | ShortcutAction::PreviousWindow => IconName::Carousel,
+        ShortcutAction::Workspace(_) => IconName::Desktop,
+        ShortcutAction::LockScreen => IconName::Lock,
+        ShortcutAction::Screenshot => IconName::Screenshot,
+        ShortcutAction::Logout => IconName::Power,
+    }
+}
+
 fn default_apps(app: &SettingsApp) -> Vec<Group> {
     let mut rows = Vec::new();
     if !app.defaults.available && app.defaults.apps.is_empty() {
@@ -3359,12 +3728,15 @@ fn default_apps(app: &SettingsApp) -> Vec<Group> {
                 .current_name(index)
                 .map(str::to_owned)
                 .unwrap_or_else(|| app.tr("Not set"));
-            rows.push(row_sub(
-                app.tr(category.key),
-                app.tr("Application used for this kind of file or link"),
-                Control::Select { value },
-                Action::OpenDefaultAppPicker(index),
-            ));
+            rows.push(
+                row_sub(
+                    app.tr(category.key),
+                    app.tr("Application used for this kind of file or link"),
+                    Control::Select { value },
+                    Action::OpenDefaultAppPicker(index),
+                )
+                .icon(category_icon(index)),
+            );
         }
     }
     vec![
@@ -3383,8 +3755,11 @@ fn default_apps(app: &SettingsApp) -> Vec<Group> {
 }
 
 fn shortcuts(app: &SettingsApp) -> Vec<Group> {
-    let mut rows = Vec::new();
-    for action in libluna_core::ShortcutAction::ALL {
+    use libluna_core::ShortcutAction;
+    let mut windows = Vec::new();
+    let mut workspace_rows = Vec::new();
+    let mut system_rows = Vec::new();
+    for action in ShortcutAction::ALL {
         let label = shortcut_action_label(action, &app.i18n().borrow());
         let value = app
             .shortcuts
@@ -3392,13 +3767,11 @@ fn shortcuts(app: &SettingsApp) -> Vec<Group> {
             .map(|binding| binding.format())
             .unwrap_or_else(|| app.tr("Not set"));
         let subtitle = match action {
-            libluna_core::ShortcutAction::Workspace(_) => {
-                app.tr("Hold Shift while pressing to move the window")
-            }
-            libluna_core::ShortcutAction::Overview => app.tr("Same preview as the top-left corner"),
+            ShortcutAction::Workspace(_) => app.tr("Hold Shift while pressing to move the window"),
+            ShortcutAction::Overview => app.tr("Same preview as the top-left corner"),
             _ => app.tr("Click to record a new combination"),
         };
-        rows.push(row_sub(
+        let row = row_sub(
             label,
             subtitle,
             Control::Button {
@@ -3406,16 +3779,28 @@ fn shortcuts(app: &SettingsApp) -> Vec<Group> {
                 suggested: false,
             },
             Action::RecordShortcut(action),
-        ));
+        )
+        .icon(shortcut_action_icon(action));
+        match action {
+            ShortcutAction::Workspace(_) => workspace_rows.push(row),
+            ShortcutAction::Terminal
+            | ShortcutAction::Launcher
+            | ShortcutAction::LockScreen
+            | ShortcutAction::Screenshot
+            | ShortcutAction::Logout => system_rows.push(row),
+            _ => windows.push(row),
+        }
     }
-    rows.push(info_row(
+    system_rows.push(info_row(
         "PrintScreen",
         app.tr(
             "Takes a screenshot immediately, without the menu, in addition to the shortcut above",
         ),
     ));
     vec![
-        group(app.tr("Shortcuts"), rows),
+        group(app.tr("Windows"), windows),
+        group(app.tr("Workspaces"), workspace_rows),
+        group(app.tr("System"), system_rows),
         group(
             app.tr("Reset"),
             vec![row_sub(
@@ -3426,7 +3811,8 @@ fn shortcuts(app: &SettingsApp) -> Vec<Group> {
                     suggested: false,
                 },
                 Action::ResetShortcuts,
-            )],
+            )
+            .icon(IconName::Undo)],
         ),
         info_group(
             app.tr("Shortcuts"),
@@ -3585,7 +3971,7 @@ fn system(app: &SettingsApp) -> Vec<Group> {
         ),
         subpages(
             app.tr("More settings"),
-            &[Page::Network, Page::Bluetooth, Page::Printers],
+            &[Page::Printers, Page::DefaultApps, Page::About],
             &app.i18n().borrow(),
         ),
     ]
@@ -3648,6 +4034,18 @@ fn about(app: &SettingsApp) -> Vec<Group> {
 impl Row {
     fn with_subtitle(mut self, subtitle: impl Into<String>) -> Self {
         self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    /// Kafelek ikony po lewej stronie wiersza.
+    fn icon(mut self, icon: IconName) -> Self {
+        self.leading = Some(RowLeading::Icon(icon));
+        self
+    }
+
+    /// Krótki glif tekstowy po lewej (np. „Aa”, „{}”).
+    fn glyph(mut self, text: impl Into<String>) -> Self {
+        self.leading = Some(RowLeading::Text(text.into()));
         self
     }
 }
@@ -3745,16 +4143,59 @@ fn choose_monitors(runtime: Vec<Monitor>, sysfs: impl FnOnce() -> Vec<Monitor>) 
     }
 }
 
-/// Czyta `$XDG_RUNTIME_DIR/luna-monitors` (Selene zapisuje go po modesecie).
+/// Czyta migawkę Selene z prywatnego katalogu sesji.
+///
+/// Kolejność: `SELENE_MARKER_DIR` (Selene w trybie nested/testowym), potem
+/// `XDG_RUNTIME_DIR`, a na końcu `/run/user/<uid>` — tak samo jak robi to
+/// kompozytor, więc Ustawienia znajdą migawkę także wtedy, gdy zmienna
+/// środowiskowa nie została przekazana do procesu.
+fn runtime_monitor_dirs() -> Vec<PathBuf> {
+    let uid = std::fs::metadata("/proc/self").ok().map(|meta| {
+        use std::os::unix::fs::MetadataExt;
+        meta.uid()
+    });
+    runtime_monitor_dirs_from(
+        std::env::var_os("SELENE_MARKER_DIR"),
+        std::env::var_os("XDG_RUNTIME_DIR"),
+        uid,
+    )
+}
+
+fn runtime_monitor_dirs_from(
+    selene_marker: Option<std::ffi::OsString>,
+    xdg_runtime: Option<std::ffi::OsString>,
+    uid: Option<u32>,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut push = |dir: PathBuf| {
+        if !dir.as_os_str().is_empty() && !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    };
+    if let Some(dir) = selene_marker.filter(|value| !value.is_empty()) {
+        push(PathBuf::from(dir));
+    }
+    if let Some(dir) = xdg_runtime.filter(|value| !value.is_empty()) {
+        push(PathBuf::from(dir));
+    }
+    if let Some(uid) = uid {
+        push(PathBuf::from(format!("/run/user/{uid}")));
+    }
+    dirs
+}
+
 fn runtime_monitors() -> Vec<Monitor> {
-    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else {
-        return Vec::new();
-    };
-    let path = PathBuf::from(runtime).join("luna-monitors");
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    parse_runtime_outputs(&text)
+    for dir in runtime_monitor_dirs() {
+        let path = dir.join("luna-monitors");
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let parsed = parse_runtime_outputs(&text);
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+    Vec::new()
 }
 
 /// Format: `nazwa|szer|wys|hz|x|y|skala|tryby`, tryby rozdzielone przecinkami.
@@ -4428,6 +4869,68 @@ mod tests {
     }
 
     #[test]
+    fn users_page_shows_usb_unlock_keys_and_drives() {
+        let mut app = app_with(Page::Users);
+        app.user = "ala".to_owned();
+        app.usb_drives = vec![PathBuf::from("/run/media/ala/PEN DRIVE")];
+        app.usb_keys = vec![
+            luna::usb_key::RegisteredKey {
+                login: "ala".to_owned(),
+                id: "0123456789abcdef".to_owned(),
+                hash: "a".repeat(64),
+                label: "PEN DRIVE".to_owned(),
+                format: 3,
+            },
+            luna::usb_key::RegisteredKey {
+                login: "ala".to_owned(),
+                id: "fedcba9876543210".to_owned(),
+                hash: "b".repeat(64),
+                label: "STARY".to_owned(),
+                format: 0,
+            },
+        ];
+        let groups = groups(&app);
+        let usb = groups
+            .iter()
+            .find(|group| group.title == tr("USB unlock key"))
+            .expect("grupa klucza USB");
+        assert!(usb
+            .rows
+            .iter()
+            .any(|row| row.action == Action::CreateUsbKey("/run/media/ala/PEN DRIVE".to_owned())));
+        assert!(usb
+            .rows
+            .iter()
+            .any(|row| row.action == Action::RemoveUsbKey("0123456789abcdef".to_owned())));
+        let legacy = usb
+            .rows
+            .iter()
+            .find(|row| row.title == "STARY")
+            .expect("wiersz starego klucza");
+        assert!(legacy
+            .subtitle
+            .as_deref()
+            .is_some_and(|subtitle| subtitle.contains(&tr("Legacy format — recreate the key"))));
+        // Opis szyfrowania i zgody administratora należy do panelu Info, nie treści.
+        assert!(usb.rows.iter().all(
+            |row| row.title != tr("Encrypted key") && row.title != tr("Administrator approval")
+        ));
+        let info = info_groups(&app);
+        let usb_info = info
+            .iter()
+            .find(|group| group.title == tr("USB unlock key"))
+            .expect("informacje o kluczu USB");
+        assert!(usb_info
+            .rows
+            .iter()
+            .any(|row| row.title == tr("Encrypted key")));
+        assert!(usb_info
+            .rows
+            .iter()
+            .any(|row| row.title == tr("Administrator approval")));
+    }
+
+    #[test]
     fn users_page_offers_profile_picture() {
         use libluna_core::accounts::UserAccount;
 
@@ -4574,19 +5077,12 @@ mod tests {
             .rows
             .iter()
             .any(|row| matches!(row.action, Action::ToggleEqualizer)));
-        assert_eq!(
-            eq.rows
-                .iter()
-                .filter(|row| matches!(
-                    row.control,
-                    Control::Slider {
-                        kind: SliderKind::EqBand(_),
-                        ..
-                    }
-                ))
-                .count(),
-            10,
-            "korektor ma 10 pasm"
+        assert!(
+            eq.rows.iter().any(|row| matches!(
+                row.control,
+                Control::Equalizer { bands, .. } if bands.len() == 10
+            )),
+            "korektor ma panel z 10 pasmami"
         );
         assert!(eq.rows.iter().any(|row| matches!(
             row.control,
@@ -4599,6 +5095,46 @@ mod tests {
             .rows
             .iter()
             .any(|row| matches!(row.control, Control::Segmented { ref options, .. } if options.iter().any(|o| *o == tr("Bass")))));
+        assert!(eq.rows.iter().any(|row| row.action == Action::SaveEqPreset));
+    }
+
+    #[test]
+    fn input_page_has_no_duplicate_shortcuts_link() {
+        // Skróty klawiszowe mają jedno wejście — przycisk w hero strony.
+        let app = app_with(Page::Input);
+        let groups = groups(&app);
+        assert!(!groups
+            .iter()
+            .flat_map(|group| group.rows.iter())
+            .any(|row| row.action == Action::GoToPage(Page::Shortcuts)));
+    }
+
+    #[test]
+    fn sound_page_lists_saved_custom_presets() {
+        let mut app = app_with(Page::Sound);
+        app.eq_available = true;
+        app.eq = luna::equalizer::Equalizer::default();
+        app.eq.enabled = true;
+        app.eq.set_band(0, 5.0);
+        assert!(app.eq.save_custom_preset("Mój bas"));
+        let groups = groups(&app);
+        let eq = groups
+            .iter()
+            .find(|group| group.title == tr("Equalizer"))
+            .expect("grupa Equalizer");
+        let row = eq
+            .rows
+            .iter()
+            .find(|row| row.title == "Mój bas")
+            .expect("wiersz presetu");
+        assert!(matches!(
+            &row.control,
+            Control::Buttons { actions, .. }
+                if actions == &vec![
+                    Action::ApplyEqPreset("Mój bas".to_owned()),
+                    Action::DeleteEqPreset("Mój bas".to_owned()),
+                ]
+        ));
     }
 
     #[test]
@@ -4661,6 +5197,26 @@ mod tests {
     }
 
     #[test]
+    fn runtime_monitor_dirs_prefer_selene_marker_and_deduplicate() {
+        let dirs = runtime_monitor_dirs_from(
+            Some("/run/user/1000/nested".into()),
+            Some("/run/user/1000".into()),
+            Some(1000),
+        );
+        assert_eq!(
+            dirs,
+            vec![
+                PathBuf::from("/run/user/1000/nested"),
+                PathBuf::from("/run/user/1000")
+            ],
+            "SELENE_MARKER_DIR ma priorytet, /run/user/<uid> nie duplikuje XDG"
+        );
+        let fallback = runtime_monitor_dirs_from(None, None, Some(1000));
+        assert_eq!(fallback, vec![PathBuf::from("/run/user/1000")]);
+        assert!(runtime_monitor_dirs_from(Some(String::new().into()), None, None).is_empty());
+    }
+
+    #[test]
     fn runtime_outputs_snapshot_parses_layout_and_modes() {
         let text = "# luna-monitors\n\
             eDP-1|1920|1080|60|0|0|1|1920x1080@60,1920x1080@48,1280x720@60\n\
@@ -4701,6 +5257,60 @@ mod tests {
         assert_eq!(monitor.resolutions(), vec![(1920, 1080), (1280, 720)]);
         assert_eq!(monitor.refresh_rates((1920, 1080)), vec![144, 60]);
         assert_eq!(monitor.refresh_rates((1280, 720)), vec![60]);
+    }
+
+    #[test]
+    fn displays_page_marks_and_sets_primary_monitor() {
+        fn monitor(name: &str, x: i32) -> Monitor {
+            Monitor {
+                name: name.to_owned(),
+                connected: true,
+                enabled: true,
+                width: 1920,
+                height: 1080,
+                refresh: 60,
+                x,
+                y: 0,
+                modes: vec![OutputMode::new(1920, 1080, 60)],
+            }
+        }
+        let mut app = app_with(Page::Displays);
+        app.monitors = vec![monitor("DP-1", 0), monitor("HDMI-A-1", 1920)];
+        app.displays.set_primary(Some("HDMI-A-1"));
+        app.selected_monitor = 0;
+
+        let page_groups = groups(&app);
+        let monitors = page_groups
+            .iter()
+            .find(|group| group.title == tr("Monitors"))
+            .expect("monitors group");
+        // Lista oznacza główny ekran w podtytule.
+        assert!(monitors.rows.iter().any(|row| {
+            row.title == "HDMI-A-1"
+                && row
+                    .subtitle
+                    .as_deref()
+                    .is_some_and(|sub| sub.starts_with(&tr("Primary")))
+        }));
+        // Wybrany inny ekran można ustawić jako główny.
+        assert!(monitors.rows.iter().any(|row| {
+            row.title == tr("Primary monitor")
+                && row.action == Action::SetPrimaryMonitor(0)
+                && matches!(row.control, Control::Button { .. })
+        }));
+
+        // Gdy zaznaczony jest już główny, pokazujemy wartość bez akcji.
+        app.selected_monitor = 1;
+        let page_groups = groups(&app);
+        let monitors = page_groups
+            .iter()
+            .find(|group| group.title == tr("Monitors"))
+            .expect("monitors group");
+        assert!(monitors.rows.iter().any(|row| {
+            row.title == tr("Primary monitor")
+                && row.action == Action::None
+                && matches!(&row.control, Control::Value(value) if *value == tr("Primary"))
+        }));
     }
 
     #[test]
@@ -4839,7 +5449,7 @@ mod tests {
     #[test]
     fn global_search_finds_rows_across_pages() {
         let app = app_with(Page::General);
-        let hits = search_hits(&app, &tr("Theme mode"));
+        let hits = search_hits(&app, &tr("System theme"));
         assert!(hits.iter().any(|hit| hit.page == Page::Appearance));
         assert!(search_hits(&app, "zzz-nie-ma").is_empty());
     }
@@ -4847,7 +5457,7 @@ mod tests {
     #[test]
     fn global_search_results_navigate_to_the_page() {
         let mut app = app_with(Page::General);
-        app.nav_query.set_text(&tr("Theme mode"));
+        app.nav_query.set_text(&tr("System theme"));
         app.search_results = search_groups(&app);
         let groups = display_groups(&app);
         let action = groups
@@ -4870,32 +5480,39 @@ mod tests {
     }
 
     #[test]
-    fn appearance_page_offers_panel_position_and_look() {
-        let app = app_with(Page::Appearance);
+    fn desktop_page_offers_panel_position_and_look() {
+        let app = app_with(Page::General);
         let groups = groups(&app);
         let titles = row_titles(&groups);
         assert!(titles.iter().any(|title| title == &tr("Position")));
         assert!(titles.iter().any(|title| title == &tr("Panel look")));
 
-        // Obie kontrolki mają komplet akcji (cztery krawędzie, dwa wyglądy).
+        // Panel ma nowoczesne karty graficzne z kompletnymi akcjami.
         let mut positions = 0;
         let mut looks = 0;
         let mut trays = 0;
         for group in &groups {
             for row in &group.rows {
-                if let Control::Segmented { actions, .. } = &row.control {
-                    positions += actions
-                        .iter()
-                        .filter(|action| matches!(action, Action::SetPanelPosition(_)))
-                        .count();
-                    looks += actions
-                        .iter()
-                        .filter(|action| matches!(action, Action::SetPanelLook(_)))
-                        .count();
-                    trays += actions
-                        .iter()
-                        .filter(|action| matches!(action, Action::SetTrayStyle(_)))
-                        .count();
+                match &row.control {
+                    Control::PanelPosition { actions, .. } => {
+                        positions += actions
+                            .iter()
+                            .filter(|action| matches!(action, Action::SetPanelPosition(_)))
+                            .count();
+                    }
+                    Control::PanelLook { actions, .. } => {
+                        looks += actions
+                            .iter()
+                            .filter(|action| matches!(action, Action::SetPanelLook(_)))
+                            .count();
+                    }
+                    Control::Segmented { actions, .. } => {
+                        trays += actions
+                            .iter()
+                            .filter(|action| matches!(action, Action::SetTrayStyle(_)))
+                            .count();
+                    }
+                    _ => {}
                 }
             }
         }
@@ -4916,14 +5533,39 @@ mod tests {
             .iter()
             .flat_map(|group| &group.rows)
             .find_map(|row| match &row.control {
-                Control::Segmented { options, .. } if row.title == tr("Panel look") => {
+                Control::PanelLook { options, .. } if row.title == tr("Panel look") => {
                     Some(options.clone())
                 }
                 _ => None,
             })
-            .expect("segmented panel look");
+            .expect("graphical panel look");
         assert_eq!(options.len(), PanelLook::ALL.len());
         assert!(options.contains(&tr("Floating")));
+    }
+
+    #[test]
+    fn desktop_page_has_live_preview_and_quick_wallpaper_gallery() {
+        let mut app = app_with(Page::General);
+        app.wallpapers = vec![PathBuf::from("/usr/share/wallpapers/a.png")];
+        let groups = groups(&app);
+        let rows: Vec<&Row> = groups.iter().flat_map(|group| &group.rows).collect();
+        // Na karcie pulpitu wystarcza jeden przycisk „Przeglądaj…” (systemowy portal).
+        assert!(rows.iter().any(|row| matches!(
+            &row.control,
+            Control::Button { label, .. } if label == &tr("Browse…")
+        ) && row.action == Action::BrowseDesktopWallpaper));
+        let tiles = rows
+            .iter()
+            .find_map(|row| match &row.control {
+                Control::WallpaperGallery { tiles } => Some(tiles),
+                _ => None,
+            })
+            .expect("wallpaper gallery");
+        assert!(!tiles.is_empty());
+        assert!(tiles.iter().any(|tile| tile.path.is_none()));
+        assert!(tiles
+            .iter()
+            .any(|tile| matches!(tile.action, Action::SetDesktopWallpaperPath(_))));
     }
 
     #[test]

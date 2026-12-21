@@ -8,35 +8,77 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use libluna_core::style::weight;
+use libluna_core::style::{weight, Appearance};
 use libluna_core::{
-    ButtonState, Color, DecorationsStyle, Event, IconTheme, Point, PointerButton, Rect, Size, Theme,
+    ButtonState, Color, DecorationsStyle, Event, IconTheme, Insets, Point, PointerButton, Rect,
+    Size, Theme,
 };
 use libluna_render::wallpaper::decode_png;
 use libluna_render::{ImageData, Scene, TextLayout};
 use libluna_widgets::{
-    clipboard_command, hover_fill, paint_icon, paint_icon_themed, ActionRow, Avatar, Button,
-    ButtonVariant, CheckButton, ControlsSide, Entry, HeaderBar, IconName, PaintCtx,
-    PreferencesGroup, PreferencesPage, ScrollDrag, Slider, Switch, TextClipboardCommand,
-    TitleAlign, ViewSwitcher, WindowControl,
+    arc_points, clipboard_command, edge_scrollbar_viewport, frosted_bg,
+    hero_layout as status_hero_layout, hover_fill, paint_frosted_panel, paint_glass_backdrop,
+    paint_hero_chip, paint_hero_disc, paint_hero_info, paint_hero_visual_card, paint_icon,
+    paint_icon_themed, paint_soft_glow, scrollbar_hover_at, ui_scale, ActionRow, AppearancePreview,
+    AppearanceTile, Avatar, Button, ButtonVariant, CheckButton, ColorSwatches, ControlsSide, Entry,
+    HeaderBar, HeroLayout as StatusHeroLayout, IconName, IconTile, IconTileStyle, PaintCtx,
+    PreferencesGroup, PreferencesPage, ScrollDrag, Slider, Switch, TextClipboardCommand, Toolbar,
+    ToolbarAction, ToolbarLayout, ToolbarState, ViewSwitcher, WindowControl,
 };
 
 use crate::app::{parent_page, WallpaperPicker, WallpaperTarget};
 use crate::app::{AccountField, AccountForm, AdminPurpose, SettingsApp, TextPasteTarget};
-use crate::pages::{self, AccentTarget, Action, Control, Group, Page, SliderKind};
+use crate::pages::{self, AccentTarget, Action, Control, Group, Page, RowLeading, SliderKind};
+use luna::equalizer::{BANDS, BAND_LABELS, MAX_GAIN_DB};
+use luna::notifications::Placement;
 
-/// Wysokość wiersza ustawień (spójna dla rysowania i trafień).
-pub const ROW_H: f64 = 56.0;
+/// Wysokość zwykłego wiersza ustawień (spójna dla rysowania i trafień).
+pub const ROW_H: f64 = 66.0;
 
 /// Wiersze rosną razem z tekstem (dostępność: większa skala bez nachodzenia).
 fn row_height(theme: &Theme) -> f64 {
-    let factor = (theme.typography.body.size / 14.0).clamp(1.0, 1.5);
-    (ROW_H * factor).round()
+    (ROW_H * ui_scale(theme)).round()
 }
-/// Przewinięcie za jeden „ząbek” kółka.
+
+/// Height of a row depends on its control (appearance cards and previews are taller).
+fn row_height_for(row: &pages::Row, theme: &Theme) -> f64 {
+    let base = match &row.control {
+        Control::ThemeCards { .. } => 160.0,
+        Control::ThemePreview { .. } => 90.0,
+        Control::WallpaperGallery { .. } => 128.0,
+        Control::PanelPosition { .. } => 136.0,
+        Control::PanelLook { .. } => 132.0,
+        Control::Equalizer { .. } => 236.0,
+        _ => ROW_H,
+    };
+    (base * ui_scale(theme)).round()
+}
+
+/// Per-group, per-row heights used by both painting and hit-testing.
+fn row_heights(groups: &[Group], theme: &Theme) -> Vec<Vec<f64>> {
+    groups
+        .iter()
+        .map(|group| {
+            group
+                .rows
+                .iter()
+                .map(|row| row_height_for(row, theme))
+                .collect()
+        })
+        .collect()
+}
 
 /// Szerokość sidebara.
-const SIDEBAR_W: f64 = 256.0;
+const SIDEBAR_W: f64 = 272.0;
+
+/// Wysokość pola wyszukiwania i wiersza konta w sidebarze.
+const SEARCH_H: f64 = 38.0;
+const ACCOUNT_H: f64 = 48.0;
+
+/// Wspólny pasek okna Ustawień — standardowe kontrolki okna z libLuny.
+fn settings_header_bar() -> HeaderBar {
+    HeaderBar::new().controls(ControlsSide::Right)
+}
 
 /// Miniatury tapet (dekodowane raz, przycięte do 16:9).
 static THUMBS: OnceLock<Mutex<HashMap<PathBuf, Option<Arc<ImageData>>>>> = OnceLock::new();
@@ -146,23 +188,163 @@ fn paint_avatar_control(
 }
 
 /// Wysokość grafiki układu monitorów na stronie „Ekrany”.
-const DISPLAYS_HERO_H: f64 = 156.0;
+const DISPLAYS_HERO_H: f64 = 212.0;
+
+/// Wysokość podglądu pulpitu na stronie „Pulpit i panel”.
+const DESKTOP_HERO_H: f64 = 204.0;
+
+/// Wysokość kart statusu na stronach Dźwięk, Sieć, Bluetooth i Wejście.
+const SOUND_HERO_H: f64 = 196.0;
+const NETWORK_HERO_H: f64 = 196.0;
+const BLUETOOTH_HERO_H: f64 = 196.0;
+const INPUT_HERO_H: f64 = 196.0;
+const WORKSPACES_HERO_H: f64 = 196.0;
+const LOGIN_HERO_H: f64 = 212.0;
+const LOCK_HERO_H: f64 = 212.0;
+const DEFAULT_APPS_HERO_H: f64 = 196.0;
+const SHORTCUTS_HERO_H: f64 = 196.0;
+const USERS_HERO_H: f64 = 196.0;
+const STORAGE_HERO_H: f64 = 196.0;
+const NOTIFICATIONS_HERO_H: f64 = 196.0;
+const SECURITY_HERO_H: f64 = 196.0;
+const LANGUAGE_HERO_H: f64 = 196.0;
+const ACCESSIBILITY_HERO_H: f64 = 196.0;
+const POWER_HERO_H: f64 = 196.0;
+const PRINTERS_HERO_H: f64 = 196.0;
+const SYSTEM_HERO_H: f64 = 196.0;
+const ABOUT_HERO_H: f64 = 188.0;
+
+fn hero_rect(viewport: Rect, height: f64, fraction: f64) -> Rect {
+    Rect::from_xywh(
+        viewport.x(),
+        viewport.y(),
+        viewport.width(),
+        height.min(viewport.height() * fraction),
+    )
+}
 
 /// Obszar grafiki układu (tylko strona Ekrany z wykrytymi monitorami).
 fn displays_hero_rect(app: &SettingsApp, viewport: Rect) -> Option<Rect> {
-    (app.page == Page::Displays && !app.monitors.is_empty()).then(|| {
-        Rect::from_xywh(
-            viewport.x(),
-            viewport.y(),
-            viewport.width(),
-            DISPLAYS_HERO_H.min(viewport.height() * 0.4),
-        )
-    })
+    (app.page == Page::Displays
+        && !app.monitors.is_empty()
+        && app.nav_query.text().trim().is_empty())
+    .then(|| hero_rect(viewport, DISPLAYS_HERO_H, 0.46))
+}
+
+/// Obszar podglądu pulpitu (tylko strona „Pulpit i panel”, bez wyszukiwania).
+fn desktop_hero_rect(app: &SettingsApp, viewport: Rect) -> Option<Rect> {
+    (app.page == Page::General && app.nav_query.text().trim().is_empty())
+        .then(|| hero_rect(viewport, DESKTOP_HERO_H, 0.42))
+}
+
+fn status_hero_rect(app: &SettingsApp, viewport: Rect, page: Page, height: f64) -> Option<Rect> {
+    (app.page == page && app.nav_query.text().trim().is_empty())
+        .then(|| hero_rect(viewport, height, 0.44))
+}
+
+fn sound_hero_rect(app: &SettingsApp, viewport: Rect) -> Option<Rect> {
+    status_hero_rect(app, viewport, Page::Sound, SOUND_HERO_H)
+}
+
+fn network_hero_rect(app: &SettingsApp, viewport: Rect) -> Option<Rect> {
+    status_hero_rect(app, viewport, Page::Network, NETWORK_HERO_H)
+}
+
+fn bluetooth_hero_rect(app: &SettingsApp, viewport: Rect) -> Option<Rect> {
+    status_hero_rect(app, viewport, Page::Bluetooth, BLUETOOTH_HERO_H)
+}
+
+fn input_hero_rect(app: &SettingsApp, viewport: Rect) -> Option<Rect> {
+    status_hero_rect(app, viewport, Page::Input, INPUT_HERO_H)
+}
+
+fn workspaces_hero_rect(app: &SettingsApp, viewport: Rect) -> Option<Rect> {
+    status_hero_rect(app, viewport, Page::Workspaces, WORKSPACES_HERO_H)
+}
+
+fn login_hero_rect(app: &SettingsApp, viewport: Rect) -> Option<Rect> {
+    status_hero_rect(app, viewport, Page::Login, LOGIN_HERO_H)
+}
+
+fn lock_hero_rect(app: &SettingsApp, viewport: Rect) -> Option<Rect> {
+    status_hero_rect(app, viewport, Page::LockScreen, LOCK_HERO_H)
+}
+
+fn default_apps_hero_rect(app: &SettingsApp, viewport: Rect) -> Option<Rect> {
+    status_hero_rect(app, viewport, Page::DefaultApps, DEFAULT_APPS_HERO_H)
+}
+
+fn shortcuts_hero_rect(app: &SettingsApp, viewport: Rect) -> Option<Rect> {
+    status_hero_rect(app, viewport, Page::Shortcuts, SHORTCUTS_HERO_H)
+}
+
+fn users_hero_rect(app: &SettingsApp, viewport: Rect) -> Option<Rect> {
+    status_hero_rect(app, viewport, Page::Users, USERS_HERO_H)
+}
+
+fn storage_hero_rect(app: &SettingsApp, viewport: Rect) -> Option<Rect> {
+    status_hero_rect(app, viewport, Page::Storage, STORAGE_HERO_H)
+}
+
+fn notifications_hero_rect(app: &SettingsApp, viewport: Rect) -> Option<Rect> {
+    status_hero_rect(app, viewport, Page::Notifications, NOTIFICATIONS_HERO_H)
+}
+
+fn security_hero_rect(app: &SettingsApp, viewport: Rect) -> Option<Rect> {
+    status_hero_rect(app, viewport, Page::Security, SECURITY_HERO_H)
+}
+
+fn language_hero_rect(app: &SettingsApp, viewport: Rect) -> Option<Rect> {
+    status_hero_rect(app, viewport, Page::Language, LANGUAGE_HERO_H)
+}
+
+fn accessibility_hero_rect(app: &SettingsApp, viewport: Rect) -> Option<Rect> {
+    status_hero_rect(app, viewport, Page::Accessibility, ACCESSIBILITY_HERO_H)
+}
+
+fn power_hero_rect(app: &SettingsApp, viewport: Rect) -> Option<Rect> {
+    status_hero_rect(app, viewport, Page::Power, POWER_HERO_H)
+}
+
+fn printers_hero_rect(app: &SettingsApp, viewport: Rect) -> Option<Rect> {
+    status_hero_rect(app, viewport, Page::Printers, PRINTERS_HERO_H)
+}
+
+fn system_hero_rect(app: &SettingsApp, viewport: Rect) -> Option<Rect> {
+    status_hero_rect(app, viewport, Page::System, SYSTEM_HERO_H)
+}
+
+fn about_hero_rect(app: &SettingsApp, viewport: Rect) -> Option<Rect> {
+    status_hero_rect(app, viewport, Page::About, ABOUT_HERO_H)
+}
+
+fn page_hero_rect(app: &SettingsApp, viewport: Rect) -> Option<Rect> {
+    desktop_hero_rect(app, viewport)
+        .or_else(|| displays_hero_rect(app, viewport))
+        .or_else(|| sound_hero_rect(app, viewport))
+        .or_else(|| network_hero_rect(app, viewport))
+        .or_else(|| bluetooth_hero_rect(app, viewport))
+        .or_else(|| input_hero_rect(app, viewport))
+        .or_else(|| workspaces_hero_rect(app, viewport))
+        .or_else(|| login_hero_rect(app, viewport))
+        .or_else(|| lock_hero_rect(app, viewport))
+        .or_else(|| default_apps_hero_rect(app, viewport))
+        .or_else(|| shortcuts_hero_rect(app, viewport))
+        .or_else(|| users_hero_rect(app, viewport))
+        .or_else(|| storage_hero_rect(app, viewport))
+        .or_else(|| notifications_hero_rect(app, viewport))
+        .or_else(|| security_hero_rect(app, viewport))
+        .or_else(|| language_hero_rect(app, viewport))
+        .or_else(|| accessibility_hero_rect(app, viewport))
+        .or_else(|| power_hero_rect(app, viewport))
+        .or_else(|| printers_hero_rect(app, viewport))
+        .or_else(|| system_hero_rect(app, viewport))
+        .or_else(|| about_hero_rect(app, viewport))
 }
 
 /// Treść przewijana pod grafiką (hero zostaje na górze).
 fn content_viewport(app: &SettingsApp, viewport: Rect) -> Rect {
-    match displays_hero_rect(app, viewport) {
+    match page_hero_rect(app, viewport) {
         Some(hero) => Rect::from_xywh(
             viewport.x(),
             hero.bottom() + 12.0,
@@ -173,19 +355,11 @@ fn content_viewport(app: &SettingsApp, viewport: Rect) -> Rect {
     }
 }
 
-fn hero_inner(hero: Rect) -> Rect {
-    Rect::from_xywh(
-        hero.x() + 16.0,
-        hero.y() + 34.0,
-        (hero.width() - 32.0).max(1.0),
-        (hero.height() - 48.0).max(1.0),
-    )
-}
-
 fn monitor_tiles(app: &SettingsApp) -> Vec<pages::MonitorTile> {
     let selected = app
         .selected_monitor
         .min(app.monitors.len().saturating_sub(1));
+    let primary = app.primary_monitor_index();
     app.monitors
         .iter()
         .enumerate()
@@ -197,6 +371,7 @@ fn monitor_tiles(app: &SettingsApp) -> Vec<pages::MonitorTile> {
             y: monitor.y,
             enabled: monitor.enabled,
             selected: index == selected,
+            primary: primary == Some(index),
         })
         .collect()
 }
@@ -270,124 +445,1901 @@ fn monitor_tile_rects(control: Rect, tiles: &[pages::MonitorTile]) -> Vec<Rect> 
         .collect()
 }
 
-/// Duża grafika układu monitorów: prostokąty w proporcjach ekranów, wybrany podświetlony.
+/// Układ hero „Ekrany”: plansza z monitorami po lewej, informacja o wybranym ekranie po prawej.
+struct DisplaysHeroLayout {
+    canvas: Rect,
+    info: Rect,
+    primary: Option<Rect>,
+}
+
+fn displays_hero_layout(
+    app: &SettingsApp,
+    hero: Rect,
+    theme: &Theme,
+    text: &dyn TextLayout,
+) -> DisplaysHeroLayout {
+    let pad = 16.0;
+    let inner = Rect::from_xywh(
+        hero.x() + pad,
+        hero.y() + pad,
+        (hero.width() - 2.0 * pad).max(1.0),
+        (hero.height() - 2.0 * pad).max(1.0),
+    );
+    let header_h = 24.0;
+    let body = Rect::from_xywh(
+        inner.x(),
+        inner.y() + header_h,
+        inner.width().max(1.0),
+        (inner.height() - header_h).max(1.0),
+    );
+    let gap = 20.0;
+    let info_w = if inner.width() >= 600.0 && body.height() >= 80.0 {
+        (inner.width() * 0.31)
+            .clamp(190.0, 300.0)
+            .min((inner.width() - 280.0).max(0.0))
+    } else {
+        0.0
+    };
+    let show_info = info_w >= 170.0;
+    let (canvas, info) = if show_info {
+        let canvas_w = (body.width() - info_w - gap).max(120.0);
+        (
+            Rect::from_xywh(body.x(), body.y(), canvas_w, body.height()),
+            Rect::from_xywh(
+                body.x() + canvas_w + gap,
+                body.y(),
+                (body.right() - body.x() - canvas_w - gap).max(0.0),
+                body.height(),
+            ),
+        )
+    } else {
+        (
+            body,
+            Rect::from_xywh(body.right(), body.y(), 0.0, body.height()),
+        )
+    };
+    let selected = app
+        .selected_monitor
+        .min(app.monitors.len().saturating_sub(1));
+    let selected_is_primary = app.primary_monitor_index() == Some(selected);
+    let primary = (show_info && !app.monitors.is_empty() && !selected_is_primary).then(|| {
+        let button_h = theme.metrics.button.height.clamp(28.0, 34.0);
+        let width = Button::new(app.tr("Set as primary"))
+            .width(text, theme)
+            .min(info.width());
+        Rect::from_xywh(info.x(), info.bottom() - button_h, width, button_h)
+    });
+    DisplaysHeroLayout {
+        canvas,
+        info,
+        primary,
+    }
+}
+
+/// Duża grafika układu monitorów w nowym stylu: kafelki ekranów + opis wybranego.
 fn paint_displays_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
     let theme = *ctx.theme;
-    ctx.scene
-        .fill_rounded_rect(hero, theme.radius.large, theme.colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(hero, theme.radius.large, 1.0, theme.colors.border);
-    let hint = format!(
-        "{} · {}",
-        app.tr("Monitor layout"),
-        app.tr("Drag screens to change the arrangement")
-    );
+    let lay = displays_hero_layout(app, hero, &theme, ctx.text);
+    paint_frosted_panel(ctx, hero, theme.radius.large);
+
+    let caption = theme.typography.caption.size;
+    let kicker = app.tr("Monitor layout");
+    let kicker_w = ctx.measure(&kicker, caption, weight::BOLD);
     ctx.label_left(
         hero.x() + 16.0,
-        hero.y() + 17.0,
-        &hint,
-        theme.typography.caption.size,
-        weight::MEDIUM,
-        theme.colors.dim_text,
+        hero.y() + 18.0,
+        &kicker,
+        caption,
+        weight::BOLD,
+        theme.colors.accent,
+    );
+    let hint = app.tr("Drag screens to change the arrangement");
+    let hint_x = hero.x() + 16.0 + kicker_w + 8.0;
+    if hint_x + 40.0 < hero.right() - 12.0 {
+        ctx.label_left(
+            hint_x,
+            hero.y() + 18.0,
+            &hint,
+            caption,
+            weight::NORMAL,
+            theme.colors.dim_text,
+        );
+    }
+
+    // Plansza układu — delikatne tło odcina ekrany od karty.
+    ctx.scene.fill_rounded_rect(
+        lay.canvas,
+        theme.radius.medium,
+        theme.colors.shade.scale_alpha(0.35),
+    );
+    ctx.scene.stroke_rounded_rect(
+        lay.canvas,
+        theme.radius.medium,
+        1.0,
+        theme.colors.border.scale_alpha(0.55),
     );
 
     let tiles = monitor_tiles(app);
     let dragged = app.monitor_drag.map(|drag| drag.index);
     for (index, (tile, rect)) in tiles
         .iter()
-        .zip(monitor_tile_rects(hero_inner(hero), &tiles))
+        .zip(monitor_tile_rects(lay.canvas, &tiles))
         .enumerate()
     {
-        let hovered = app.pointer.is_some_and(|p| rect.contains(p)) && dragged != Some(index);
-        let fill = if dragged == Some(index) {
-            theme.colors.accent.scale_alpha(0.16)
-        } else if hovered {
-            hover_fill(&theme)
-        } else {
-            theme.colors.shade
-        };
-        ctx.scene.fill_rounded_rect(rect, theme.radius.medium, fill);
-        let (border, width) = if tile.selected {
-            (theme.colors.accent, 2.0)
-        } else {
-            (theme.colors.border, 1.0)
-        };
-        ctx.scene
-            .stroke_rounded_rect(rect, theme.radius.medium, width, border);
-        // Krótka podstawka — monitor „stoi na biurku”.
-        ctx.scene.fill_rect(
-            Rect::from_xywh(rect.center().x - 10.0, rect.bottom() + 5.0, 20.0, 3.0),
-            border.scale_alpha(0.65),
-        );
+        paint_monitor_tile(app, ctx, tile, rect, dragged == Some(index));
+    }
+    paint_displays_hero_info(app, ctx, &lay, &theme);
+}
 
-        let name_size = theme.typography.body.size;
-        let caption = theme.typography.caption.size;
-        // Ikona monitora nad tekstem — kafelek od razu czyta się jako ekran.
-        // Rysujemy ją tylko wtedy, gdy zostaje dość miejsca na nazwę i tryb.
-        //
-        // A monitor icon above the text makes each tile read as a screen. It is
-        // drawn only when there is enough room left for the name and the mode.
-        let icon_size = (rect.height() * 0.26)
-            .clamp(16.0, 30.0)
-            .min((rect.width() - 16.0).max(0.0));
-        let show_icon =
-            icon_size >= 16.0 && rect.height() >= icon_size + name_size + caption + 30.0;
-        let text_color = if tile.selected {
-            theme.colors.accent
-        } else {
-            theme.colors.text
-        };
-        let (name_y, detail_y) = if show_icon {
-            let gap = 6.0;
-            let block_h = icon_size + gap + name_size + 6.0 + caption;
-            let top = rect.center().y - block_h / 2.0;
-            paint_icon(
-                ctx,
-                IconName::Monitor,
-                Rect::from_xywh(rect.center().x - icon_size / 2.0, top, icon_size, icon_size),
-                if tile.selected {
-                    theme.colors.accent
-                } else {
-                    theme.colors.text.scale_alpha(0.85)
-                },
-            );
-            let name_y = top + icon_size + gap + name_size / 2.0;
-            (name_y, name_y + name_size / 2.0 + 6.0 + caption / 2.0)
-        } else {
-            (rect.center().y - 8.0, rect.center().y + 12.0)
-        };
-        let name = fit_text(
-            &tile.name,
-            rect.width() - 12.0,
-            name_size,
-            weight::MEDIUM,
-            ctx.text,
-        );
-        ctx.label_center(
-            rect.center().x,
-            name_y,
-            &name,
-            name_size,
-            weight::MEDIUM,
-            text_color,
-        );
-        let detail = format!("{} × {}", tile.width.max(1), tile.height.max(1));
-        let detail = fit_text(
-            &detail,
-            rect.width() - 12.0,
-            caption,
-            weight::NORMAL,
-            ctx.text,
-        );
-        ctx.label_center(
-            rect.center().x,
-            detail_y,
-            &detail,
-            caption,
-            weight::NORMAL,
-            theme.colors.dim_text,
+fn paint_monitor_tile(
+    app: &SettingsApp,
+    ctx: &mut PaintCtx,
+    tile: &pages::MonitorTile,
+    rect: Rect,
+    dragged: bool,
+) {
+    let theme = *ctx.theme;
+    let hovered = app.pointer.is_some_and(|p| rect.contains(p)) && !dragged;
+    let radius = theme.radius.medium;
+    let base = if hovered || dragged {
+        theme.colors.shade.scale_alpha(1.8)
+    } else {
+        theme.colors.shade.scale_alpha(0.9)
+    };
+    ctx.scene.fill_rounded_rect(rect, radius, base);
+    if tile.selected || dragged {
+        ctx.scene.fill_rounded_rect(
+            rect,
+            radius,
+            theme
+                .colors
+                .accent
+                .scale_alpha(if dragged { 0.18 } else { 0.10 }),
         );
     }
+    let (border, width) = if tile.selected {
+        (theme.colors.accent, 2.0)
+    } else if tile.primary {
+        (theme.colors.accent.scale_alpha(0.7), 1.5)
+    } else if hovered {
+        (theme.colors.text.scale_alpha(0.5), 1.0)
+    } else {
+        (theme.colors.border, 1.0)
+    };
+    ctx.scene.stroke_rounded_rect(rect, radius, width, border);
+    // Krótka podstawka — monitor „stoi na biurku”.
+    ctx.scene.fill_rounded_rect(
+        Rect::from_xywh(rect.center().x - 11.0, rect.bottom() + 4.0, 22.0, 3.0),
+        1.5,
+        border.scale_alpha(0.7),
+    );
+
+    let name_size = theme.typography.body.size;
+    let caption = theme.typography.caption.size;
+    let icon_size = (rect.height() * 0.24)
+        .clamp(16.0, 28.0)
+        .min((rect.width() - 16.0).max(0.0));
+    let show_icon = icon_size >= 16.0 && rect.height() >= icon_size + name_size + caption + 26.0;
+    let text_color = if tile.selected {
+        theme.colors.accent
+    } else {
+        theme.colors.text
+    };
+    let (name_y, detail_y) = if show_icon {
+        let gap = 6.0;
+        let block_h = icon_size + gap + name_size + 6.0 + caption;
+        let top = rect.center().y - block_h / 2.0;
+        paint_icon(
+            ctx,
+            IconName::Monitor,
+            Rect::from_xywh(rect.center().x - icon_size / 2.0, top, icon_size, icon_size),
+            if tile.selected {
+                theme.colors.accent
+            } else {
+                theme.colors.text.scale_alpha(0.85)
+            },
+        );
+        let name_y = top + icon_size + gap + name_size / 2.0;
+        (name_y, name_y + name_size / 2.0 + 6.0 + caption / 2.0)
+    } else {
+        (rect.center().y - 8.0, rect.center().y + 12.0)
+    };
+    let name = fit_text(
+        &tile.name,
+        rect.width() - 12.0,
+        name_size,
+        weight::MEDIUM,
+        ctx.text,
+    );
+    ctx.label_center(
+        rect.center().x,
+        name_y,
+        &name,
+        name_size,
+        weight::MEDIUM,
+        text_color,
+    );
+    let detail = format!("{} × {}", tile.width.max(1), tile.height.max(1));
+    let detail = fit_text(
+        &detail,
+        rect.width() - 12.0,
+        caption,
+        weight::NORMAL,
+        ctx.text,
+    );
+    ctx.label_center(
+        rect.center().x,
+        detail_y,
+        &detail,
+        caption,
+        weight::NORMAL,
+        theme.colors.dim_text,
+    );
+    // Gwiazdka w rogu oznacza monitor główny.
+    if tile.primary && rect.width() >= 56.0 && rect.height() >= 40.0 {
+        let center = Point::new(rect.x() + 14.0, rect.y() + 14.0);
+        ctx.scene.fill_circle(center, 8.5, theme.colors.accent);
+        paint_icon(
+            ctx,
+            IconName::Star,
+            Rect::from_xywh(center.x - 5.0, center.y - 5.0, 10.0, 10.0),
+            theme.colors.accent_fg,
+        );
+    }
+}
+
+fn paint_displays_hero_info(
+    app: &SettingsApp,
+    ctx: &mut PaintCtx,
+    lay: &DisplaysHeroLayout,
+    theme: &Theme,
+) {
+    if lay.info.width() < 60.0 || app.monitors.is_empty() {
+        return;
+    }
+    let selected = app.selected_monitor.min(app.monitors.len() - 1);
+    let monitor = &app.monitors[selected];
+    let is_primary = app.primary_monitor_index() == Some(selected);
+    let caption = theme.typography.caption.size;
+    let heading = theme.typography.heading.size;
+    let x = lay.info.x();
+    let w = lay.info.width();
+    let mut y = lay.info.y() + caption * 0.6;
+    ctx.label_left(
+        x,
+        y,
+        &app.tr("Selected screen"),
+        caption,
+        weight::BOLD,
+        theme.colors.accent,
+    );
+    y += caption * 0.8 + 6.0 + heading * 0.6;
+    let name = fit_text(&monitor.name, w, heading, weight::BOLD, ctx.text);
+    ctx.label_left(x, y, &name, heading, weight::BOLD, theme.colors.text);
+    y += heading * 0.6 + 5.0 + caption * 0.65;
+    let mut detail = if monitor.width > 0 && monitor.height > 0 {
+        format!("{} × {}", monitor.width, monitor.height)
+    } else {
+        app.tr("Auto (native)")
+    };
+    if monitor.refresh > 0 {
+        detail.push_str(&format!(" · {} Hz", monitor.refresh));
+    }
+    let detail = fit_text(&detail, w, caption, weight::NORMAL, ctx.text);
+    ctx.label_left(
+        x,
+        y,
+        &detail,
+        caption,
+        weight::NORMAL,
+        theme.colors.dim_text,
+    );
+
+    let chip_y = (y + caption * 0.75 + 16.0).min(lay.info.bottom() - 20.0);
+    let mut cx = x;
+    let scale = app.displays.scale_percent_for(&monitor.name).unwrap_or(100);
+    cx += paint_hero_chip(ctx, cx, chip_y, &format!("{scale}%"), false, theme) + 6.0;
+    if is_primary && cx + 54.0 <= lay.info.right() + 0.01 {
+        let _ = paint_hero_chip(ctx, cx, chip_y, &app.tr("Primary"), true, theme);
+    }
+
+    if let Some(rect) = lay.primary {
+        let mut button = Button::new(app.tr("Set as primary")).variant(ButtonVariant::Suggested);
+        button.set_hovered(app.pointer.is_some_and(|p| rect.contains(p)));
+        button.paint(ctx, rect);
+    }
+}
+
+fn sound_hero_button(app: &SettingsApp) -> Option<(String, Action)> {
+    let (_, muted) = app.volume?;
+    Some((
+        if muted {
+            app.tr("Unmute")
+        } else {
+            app.tr("Mute")
+        },
+        Action::ToggleMute,
+    ))
+}
+
+fn network_hero_button(app: &SettingsApp) -> Option<(String, Action)> {
+    if !app.network.available {
+        return None;
+    }
+    Some(if app.network.wifi_enabled {
+        (app.tr("Scan again"), Action::RefreshWifi)
+    } else {
+        (app.tr("Turn on Wi-Fi"), Action::ToggleWifi)
+    })
+}
+
+fn bluetooth_hero_button(app: &SettingsApp) -> Option<(String, Action)> {
+    let adapter = app.bluetooth.adapters.first()?;
+    Some((
+        if adapter.powered {
+            app.tr("Turn off")
+        } else {
+            app.tr("Turn on")
+        },
+        Action::SetBluetoothPowered {
+            adapter: adapter.path.clone(),
+            powered: !adapter.powered,
+        },
+    ))
+}
+
+fn input_hero_button(app: &SettingsApp) -> Option<(String, Action)> {
+    Some((app.tr("Shortcuts"), Action::GoToPage(Page::Shortcuts)))
+}
+
+/// Przycisk kontekstowy karty hero na stronie (wspólny dla rysowania i kliknięć).
+fn page_hero_button(app: &SettingsApp, page: Page) -> Option<(String, Action)> {
+    match page {
+        Page::Sound => sound_hero_button(app),
+        Page::Network => network_hero_button(app),
+        Page::Bluetooth => bluetooth_hero_button(app),
+        Page::Input => input_hero_button(app),
+        Page::Notifications => Some((app.tr("Send test"), Action::TestNotification)),
+        Page::Security => Some((app.tr("Refresh"), Action::RefreshSecurity)),
+        Page::Printers => Some((app.tr("Add printer…"), Action::OpenPrinterAdd)),
+        _ => None,
+    }
+}
+
+/// Informacja karty statusu — kolumna rysowana wspólnym helperem z libLuny.
+#[allow(clippy::too_many_arguments)]
+fn paint_status_hero_info(
+    app: &SettingsApp,
+    ctx: &mut PaintCtx,
+    lay: &StatusHeroLayout,
+    _theme: &Theme,
+    kicker: &str,
+    heading: &str,
+    detail: &str,
+    chips: &[(String, bool)],
+    action_label: Option<&str>,
+) {
+    paint_hero_info(
+        ctx,
+        lay,
+        app.pointer,
+        kicker,
+        heading,
+        detail,
+        chips,
+        action_label,
+    );
+}
+
+fn paint_sound_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
+    let theme = *ctx.theme;
+    let button = sound_hero_button(app);
+    let lay = status_hero_layout(
+        hero,
+        &theme,
+        ctx.text,
+        button.as_ref().map(|(label, _)| label.as_str()),
+    );
+    paint_frosted_panel(ctx, hero, theme.radius.large);
+    paint_hero_visual_card(ctx, lay.visual, &theme);
+
+    let (volume, muted) = app.volume.unwrap_or((0, false));
+    let active = app.volume.is_some() && !muted;
+    let fraction = if active { volume as f64 / 100.0 } else { 0.0 };
+    let radius = (lay.visual.width().min(lay.visual.height()) * 0.30).clamp(22.0, 46.0);
+    let center = Point::new(
+        lay.visual.center().x,
+        lay.visual.y() + lay.visual.height() * 0.43,
+    );
+    paint_hero_disc(
+        ctx,
+        center,
+        radius,
+        IconName::Volume,
+        active,
+        Some(fraction),
+        &theme,
+    );
+    ctx.label_center(
+        lay.visual.center().x,
+        lay.visual.bottom() - 17.0,
+        &format!("{volume}%"),
+        theme.typography.caption.size,
+        weight::MEDIUM,
+        if active {
+            theme.colors.text
+        } else {
+            theme.colors.dim_text
+        },
+    );
+
+    let heading = app
+        .audio_sink
+        .clone()
+        .unwrap_or_else(|| app.tr("Unavailable"));
+    let detail = if app.volume.is_none() {
+        app.tr("No audio device detected")
+    } else if muted {
+        app.tr("Muted")
+    } else {
+        app.tr("Output device")
+    };
+    let mut chips = Vec::new();
+    if app.volume.is_some() && !muted {
+        chips.push((format!("{volume}%"), true));
+    }
+    if muted {
+        chips.push((app.tr("Muted"), true));
+    }
+    if let Some(source) = app.audio.sources.iter().find(|device| device.is_default) {
+        chips.push((
+            format!("{}: {}", app.tr("Input"), source.description),
+            false,
+        ));
+    }
+    if app.eq.enabled {
+        chips.push((app.tr("Equalizer"), true));
+    }
+    paint_status_hero_info(
+        app,
+        ctx,
+        &lay,
+        &theme,
+        &app.tr("Sound"),
+        &heading,
+        &detail,
+        &chips,
+        button.as_ref().map(|(label, _)| label.as_str()),
+    );
+}
+
+fn paint_network_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
+    let theme = *ctx.theme;
+    let button = network_hero_button(app);
+    let lay = status_hero_layout(
+        hero,
+        &theme,
+        ctx.text,
+        button.as_ref().map(|(label, _)| label.as_str()),
+    );
+    paint_frosted_panel(ctx, hero, theme.radius.large);
+    paint_hero_visual_card(ctx, lay.visual, &theme);
+
+    let snapshot = &app.network;
+    let active_wifi = snapshot.active_wifi();
+    let active_eth = snapshot
+        .ethernet()
+        .find(|device| device.state.is_connected());
+    let online = snapshot.available && snapshot.is_online();
+    let signal = active_wifi
+        .map(|network| network.signal)
+        .unwrap_or(if active_eth.is_some() { 100 } else { 0 });
+    let radius = (lay.visual.width().min(lay.visual.height()) * 0.30).clamp(22.0, 46.0);
+    let center = Point::new(
+        lay.visual.center().x,
+        lay.visual.y() + lay.visual.height() * 0.40,
+    );
+    let icon = if active_eth.is_some() && active_wifi.is_none() {
+        IconName::Globe
+    } else {
+        IconName::Wifi
+    };
+    paint_hero_disc(ctx, center, radius, icon, online, None, &theme);
+
+    // Cztery słupki sygnału pod ikoną.
+    let bars = 4usize;
+    let bar_w = 6.0;
+    let gap = 4.0;
+    let max_h = 20.0;
+    let total_w = bars as f64 * bar_w + (bars - 1) as f64 * gap;
+    let start_x = lay.visual.center().x - total_w / 2.0;
+    let base_y = lay.visual.bottom() - 16.0;
+    let active_bars = if online {
+        ((u32::from(signal) + 24) / 25).clamp(1, 4) as usize
+    } else {
+        0
+    };
+    for index in 0..bars {
+        let h = 6.0 + index as f64 * ((max_h - 6.0) / (bars - 1) as f64);
+        let rect = Rect::from_xywh(start_x + index as f64 * (bar_w + gap), base_y - h, bar_w, h);
+        let color = if index < active_bars {
+            theme.colors.accent
+        } else {
+            theme.colors.dim_text.scale_alpha(0.35)
+        };
+        ctx.scene.fill_rounded_rect(rect, bar_w / 2.0, color);
+    }
+
+    let heading = if !snapshot.available {
+        app.tr("Unavailable")
+    } else if let Some(network) = active_wifi {
+        network.ssid.clone()
+    } else if let Some(device) = active_eth {
+        device
+            .connection
+            .clone()
+            .unwrap_or_else(|| device.interface.clone())
+    } else if !snapshot.wifi_enabled {
+        app.tr("Wi-Fi is off")
+    } else {
+        app.tr("Not connected")
+    };
+    let detail = if snapshot.available {
+        format!(
+            "{}: {}",
+            app.tr("Connectivity"),
+            app.tr(snapshot.connectivity.label())
+        )
+    } else {
+        snapshot
+            .error
+            .clone()
+            .unwrap_or_else(|| app.tr("Unavailable"))
+    };
+    let mut chips = Vec::new();
+    if snapshot.available {
+        chips.push((app.tr("Wi-Fi"), snapshot.wifi_enabled));
+        if let Some(network) = active_wifi {
+            chips.push((format!("{}%", network.signal), false));
+        }
+        if let Some(device) = active_eth {
+            chips.push((format!("{}: {}", app.tr("Wired"), device.interface), true));
+        }
+        let active_vpn = app
+            .vpn
+            .profiles
+            .iter()
+            .filter(|profile| profile.active)
+            .count();
+        if active_vpn > 0 {
+            chips.push((format!("{}: {active_vpn}", app.tr("VPN")), true));
+        }
+    }
+    paint_status_hero_info(
+        app,
+        ctx,
+        &lay,
+        &theme,
+        &app.tr("Network"),
+        &heading,
+        &detail,
+        &chips,
+        button.as_ref().map(|(label, _)| label.as_str()),
+    );
+}
+
+fn paint_bluetooth_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
+    let theme = *ctx.theme;
+    let button = bluetooth_hero_button(app);
+    let lay = status_hero_layout(
+        hero,
+        &theme,
+        ctx.text,
+        button.as_ref().map(|(label, _)| label.as_str()),
+    );
+    paint_frosted_panel(ctx, hero, theme.radius.large);
+    paint_hero_visual_card(ctx, lay.visual, &theme);
+
+    let snapshot = &app.bluetooth;
+    let adapter = snapshot.adapters.first();
+    let powered = adapter.is_some_and(|adapter| adapter.powered);
+    let discovering = adapter.is_some_and(|adapter| adapter.discovering);
+    let radius = (lay.visual.width().min(lay.visual.height()) * 0.30).clamp(22.0, 46.0);
+    let center = Point::new(
+        lay.visual.center().x,
+        lay.visual.y() + lay.visual.height() * 0.42,
+    );
+    paint_hero_disc(
+        ctx,
+        center,
+        radius,
+        IconName::Bluetooth,
+        powered,
+        None,
+        &theme,
+    );
+    if discovering {
+        let points = arc_points(
+            center,
+            radius + 9.0,
+            -std::f64::consts::FRAC_PI_2,
+            std::f64::consts::TAU * 0.72,
+            48,
+        );
+        ctx.scene
+            .stroke_polyline(&points, 2.5, theme.colors.accent.scale_alpha(0.8));
+    }
+    // Kropki urządzeń: podświetlone połączone, jaśniejsze sparowane.
+    let connected = snapshot
+        .devices
+        .iter()
+        .filter(|device| device.connected)
+        .count();
+    if !snapshot.devices.is_empty() {
+        let dots = snapshot.devices.len().min(6);
+        let dot_r = 3.2;
+        let step = 10.0;
+        let total = (dots - 1) as f64 * step;
+        let start = lay.visual.center().x - total / 2.0;
+        let y = lay.visual.bottom() - 16.0;
+        for (index, device) in snapshot.devices.iter().take(dots).enumerate() {
+            let color = if device.connected {
+                theme.colors.accent
+            } else if device.paired {
+                theme.colors.text.scale_alpha(0.65)
+            } else {
+                theme.colors.dim_text.scale_alpha(0.4)
+            };
+            ctx.scene
+                .fill_circle(Point::new(start + index as f64 * step, y), dot_r, color);
+        }
+    }
+
+    let heading = adapter
+        .map(|adapter| adapter.name.clone())
+        .unwrap_or_else(|| app.tr("No Bluetooth adapter found"));
+    let detail = match adapter {
+        Some(adapter) => {
+            let state = if !adapter.powered {
+                app.tr("Off")
+            } else if adapter.discovering {
+                app.tr("Scanning…")
+            } else {
+                app.tr("On")
+            };
+            if adapter.address.is_empty() {
+                state
+            } else {
+                format!("{state} · {}", adapter.address)
+            }
+        }
+        None => snapshot
+            .error
+            .clone()
+            .unwrap_or_else(|| app.tr("Make sure the bluetooth service is running")),
+    };
+    let mut chips = Vec::new();
+    if adapter.is_some() {
+        chips.push((if powered { app.tr("On") } else { app.tr("Off") }, powered));
+        if discovering {
+            chips.push((app.tr("Discovery"), true));
+        }
+        chips.push((
+            format!("{}: {}", app.tr("Devices"), snapshot.devices.len()),
+            connected > 0,
+        ));
+    }
+    paint_status_hero_info(
+        app,
+        ctx,
+        &lay,
+        &theme,
+        &app.tr("Bluetooth"),
+        &heading,
+        &detail,
+        &chips,
+        button.as_ref().map(|(label, _)| label.as_str()),
+    );
+}
+
+fn paint_keyboard_key(ctx: &mut PaintCtx, rect: Rect, active: bool, theme: &Theme) {
+    let radius = (rect.height() * 0.22).clamp(2.5, 5.0);
+    if active {
+        ctx.scene
+            .fill_rounded_rect(rect, radius, theme.colors.accent);
+    } else {
+        ctx.scene
+            .fill_rounded_rect(rect, radius, theme.colors.window_bg.scale_alpha(0.55));
+        ctx.scene
+            .stroke_rounded_rect(rect, radius, 1.0, theme.colors.border.scale_alpha(0.75));
+    }
+}
+
+fn paint_input_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
+    let theme = *ctx.theme;
+    let button = input_hero_button(app);
+    let lay = status_hero_layout(
+        hero,
+        &theme,
+        ctx.text,
+        button.as_ref().map(|(label, _)| label.as_str()),
+    );
+    paint_frosted_panel(ctx, hero, theme.radius.large);
+    paint_hero_visual_card(ctx, lay.visual, &theme);
+
+    // Ilustracja klawiatury z podświetlonym powtarzanym klawiszem.
+    let body_w = (lay.visual.width() - 36.0).clamp(80.0, 210.0);
+    let max_h = (lay.visual.height() - 34.0).max(40.0);
+    let body_h = (body_w * 0.44).clamp(40.0, 86.0).min(max_h);
+    let body = Rect::from_xywh(
+        lay.visual.center().x - body_w / 2.0,
+        lay.visual.center().y - body_h / 2.0,
+        body_w,
+        body_h,
+    );
+    ctx.scene
+        .fill_rounded_rect(body, 10.0, theme.colors.window_bg.scale_alpha(0.55));
+    ctx.scene
+        .stroke_rounded_rect(body, 10.0, 1.2, theme.colors.border.scale_alpha(0.8));
+    let pad = 7.0;
+    let gap = 4.0;
+    let key_w = ((body.width() - 2.0 * pad - 4.0 * gap) / 5.0).max(4.0);
+    let key_h = ((body.height() - 2.0 * pad - 2.0 * gap) / 3.0).max(4.0);
+    let mut active_key = None;
+    for row in 0..3 {
+        let y = body.y() + pad + row as f64 * (key_h + gap);
+        if row < 2 {
+            for col in 0..5 {
+                let rect =
+                    Rect::from_xywh(body.x() + pad + col as f64 * (key_w + gap), y, key_w, key_h);
+                let active = row == 1 && col == 2;
+                paint_keyboard_key(ctx, rect, active, &theme);
+                if active {
+                    active_key = Some(rect);
+                }
+            }
+        } else {
+            for (index, span) in [(0usize, 1usize), (1, 1), (2, 2), (4, 1)] {
+                let x = body.x() + pad + index as f64 * (key_w + gap);
+                let w = span as f64 * key_w + (span as f64 - 1.0) * gap;
+                paint_keyboard_key(ctx, Rect::from_xywh(x, y, w, key_h), false, &theme);
+            }
+        }
+    }
+    if let Some(key) = active_key {
+        let size = (key.height() * 0.62).clamp(8.0, 15.0);
+        if key.width() > size * 1.2 && key.height() > size * 1.1 {
+            ctx.label_center(
+                key.center().x,
+                key.center().y,
+                "A",
+                size,
+                weight::BOLD,
+                theme.colors.accent_fg,
+            );
+        }
+    }
+
+    let delay = app.input.repeat_delay();
+    let rate = app.input.repeat_rate();
+    let natural = app.input.natural_scroll();
+    let heading = format!("{delay} ms · {rate}/s");
+    let detail = format!(
+        "{} · {}",
+        app.tr("Natural scrolling"),
+        if natural { app.tr("On") } else { app.tr("Off") }
+    );
+    let chips = vec![
+        (format!("{}: {delay} ms", app.tr("Delay")), false),
+        (format!("{}: {rate}/s", app.tr("Rate")), false),
+        (app.tr("Natural scrolling"), natural),
+    ];
+    paint_status_hero_info(
+        app,
+        ctx,
+        &lay,
+        &theme,
+        &app.tr("Input Devices"),
+        &heading,
+        &detail,
+        &chips,
+        button.as_ref().map(|(label, _)| label.as_str()),
+    );
+}
+
+fn theme_mode_label(app: &SettingsApp, preference: libluna_core::ThemePreference) -> String {
+    match preference {
+        libluna_core::ThemePreference::Light => app.tr("Light"),
+        libluna_core::ThemePreference::Dark => app.tr("Dark"),
+        libluna_core::ThemePreference::System => app.tr("Auto"),
+    }
+}
+
+/// Siatka kafli w obszarze hero (równa liczba kolumn i wierszy).
+fn hero_tile_grid(area: Rect, count: usize, cols: usize, pad: f64, gap: f64) -> Vec<Rect> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let cols = cols.clamp(1, count);
+    let rows = (count + cols - 1) / cols;
+    let inner = Rect::from_xywh(
+        area.x() + pad,
+        area.y() + pad,
+        (area.width() - 2.0 * pad).max(1.0),
+        (area.height() - 2.0 * pad).max(1.0),
+    );
+    let w = ((inner.width() - gap * cols.saturating_sub(1) as f64) / cols as f64).max(8.0);
+    let h = ((inner.height() - gap * rows.saturating_sub(1) as f64) / rows as f64).max(8.0);
+    (0..count)
+        .map(|index| {
+            let col = index % cols;
+            let row = index / cols;
+            Rect::from_xywh(
+                inner.x() + col as f64 * (w + gap),
+                inner.y() + row as f64 * (h + gap),
+                w,
+                h,
+            )
+        })
+        .collect()
+}
+
+fn workspace_tile_rects(visual: Rect, count: usize) -> Vec<Rect> {
+    hero_tile_grid(
+        visual,
+        count.clamp(1, libluna_core::MAX_WORKSPACES),
+        4,
+        12.0,
+        8.0,
+    )
+}
+
+fn default_app_tile_rects(visual: Rect, count: usize) -> Vec<Rect> {
+    hero_tile_grid(visual, count, 4, 12.0, 8.0)
+}
+
+fn paint_workspaces_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
+    let theme = *ctx.theme;
+    let lay = status_hero_layout(hero, &theme, ctx.text, None);
+    paint_frosted_panel(ctx, hero, theme.radius.large);
+    paint_hero_visual_card(ctx, lay.visual, &theme);
+
+    let count = app.workspace_layout.count();
+    let tiles = workspace_tile_rects(lay.visual, count);
+    let hovered = app
+        .pointer
+        .and_then(|p| tiles.iter().position(|tile| tile.contains(p)));
+    for (index, tile) in tiles.iter().enumerate() {
+        let active = index == 0;
+        let hover = hovered == Some(index);
+        if active || hover {
+            paint_soft_glow(
+                ctx,
+                tile.center(),
+                tile.width().max(tile.height()) * 0.75,
+                theme.colors.accent,
+                if active { 0.10 } else { 0.08 },
+            );
+        }
+        paint_visual_card_bg(ctx, *tile, active, hover, &theme);
+        let win = Rect::from_xywh(
+            tile.x() + tile.width() * 0.16,
+            tile.y() + tile.height() * 0.16,
+            tile.width() * 0.68,
+            tile.height() * 0.46,
+        );
+        ctx.scene.fill_rounded_rect(
+            win,
+            theme.radius.small,
+            if active {
+                theme.colors.accent.scale_alpha(0.22)
+            } else {
+                theme.colors.shade.scale_alpha(1.5)
+            },
+        );
+        ctx.scene.fill_rounded_rect(
+            Rect::from_xywh(
+                win.x() + win.width() * 0.15,
+                win.y() + win.height() * 0.22,
+                win.width() * 0.70,
+                2.5,
+            ),
+            1.25,
+            if active {
+                theme.colors.accent
+            } else {
+                theme.colors.dim_text.scale_alpha(0.6)
+            },
+        );
+        let name = app.workspace_layout.name(index);
+        let raw = if name.trim().is_empty() {
+            (index + 1).to_string()
+        } else {
+            name
+        };
+        let size = (theme.typography.caption.size * 0.86).clamp(8.0, 11.0);
+        let label = fit_text(
+            &raw,
+            (tile.width() - 8.0).max(4.0),
+            size,
+            weight::MEDIUM,
+            ctx.text,
+        );
+        ctx.label_center(
+            tile.center().x,
+            tile.bottom() - 10.0,
+            &label,
+            size,
+            weight::MEDIUM,
+            if active || hover {
+                theme.colors.text
+            } else {
+                theme.colors.dim_text
+            },
+        );
+    }
+
+    let heading = app.tr_args("{n} workspaces", &[("n", &count.to_string())]);
+    let mut chips = Vec::new();
+    let first = app.workspace_layout.name(0);
+    if !first.trim().is_empty() {
+        chips.push((first, true));
+    }
+    if app.workspace_layout.corner_switch() {
+        chips.push((app.tr("Screen corners"), false));
+    }
+    paint_status_hero_info(
+        app,
+        ctx,
+        &lay,
+        &theme,
+        &app.tr("Workspaces"),
+        &heading,
+        &app.tr("The panel and Super+Tab update immediately"),
+        &chips,
+        None,
+    );
+}
+
+fn paint_auth_screen_background(
+    ctx: &mut PaintCtx,
+    rect: Rect,
+    image: Option<&Arc<ImageData>>,
+    solid: bool,
+    accent: Color,
+    theme: &Theme,
+) {
+    let radius = theme.radius.medium;
+    ctx.scene
+        .fill_rounded_rect(rect, radius, theme.colors.shade);
+    if let Some(image) = image {
+        paint_image_cover(ctx, image, rect, radius);
+        return;
+    }
+    if solid {
+        let base = Color::from_rgba8(0x12, 0x16, 0x1f, 0xff);
+        ctx.scene.fill_rounded_rect(rect, radius, base);
+        ctx.scene.push_clip_rounded(rect, radius);
+        paint_soft_glow(
+            ctx,
+            Point::new(
+                rect.x() + rect.width() * 0.25,
+                rect.y() + rect.height() * 0.82,
+            ),
+            rect.width() * 0.65,
+            accent,
+            0.18,
+        );
+        ctx.scene.pop_clip();
+        return;
+    }
+    let dark = theme.appearance == Appearance::Dark;
+    let base = if dark {
+        Color::from_rgba8(0x0a, 0x12, 0x20, 0xff)
+    } else {
+        Color::from_rgba8(0xdc, 0xea, 0xf6, 0xff)
+    };
+    ctx.scene.fill_rounded_rect(rect, radius, base);
+    ctx.scene.push_clip_rounded(rect, radius);
+    let alpha = if dark { 0.38 } else { 0.28 };
+    paint_soft_glow(
+        ctx,
+        Point::new(
+            rect.x() + rect.width() * 0.16,
+            rect.y() + rect.height() * 0.86,
+        ),
+        rect.width() * 0.72,
+        accent,
+        alpha,
+    );
+    paint_soft_glow(
+        ctx,
+        Point::new(
+            rect.x() + rect.width() * 0.86,
+            rect.y() + rect.height() * 0.14,
+        ),
+        rect.width() * 0.56,
+        accent.lerp(Color::from_rgba8(0x7a, 0x5c, 0xf0, 0xff), 0.5),
+        alpha,
+    );
+    ctx.scene.pop_clip();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_auth_preview(
+    ctx: &mut PaintCtx,
+    rect: Rect,
+    image: Option<&Arc<ImageData>>,
+    solid: bool,
+    show_clock: bool,
+    accent: Color,
+    lock: bool,
+    theme: &Theme,
+) {
+    paint_auth_screen_background(ctx, rect, image, solid, accent, theme);
+    let radius = theme.radius.medium;
+    ctx.scene.push_clip_rounded(rect, radius);
+    if show_clock {
+        let clock_size = (rect.height() * 0.135).clamp(11.0, 18.0);
+        ctx.label_right(
+            rect.right() - 12.0,
+            rect.y() + 12.0 + clock_size * 0.4,
+            "09:41",
+            clock_size,
+            weight::BOLD,
+            Color::WHITE.with_alpha(0.92),
+        );
+    }
+    let card_w = (rect.width() * 0.46).clamp(66.0, 140.0);
+    let card_h = (rect.height() * 0.66).clamp(64.0, 112.0);
+    let card = Rect::from_xywh(
+        rect.center().x - card_w / 2.0,
+        rect.center().y - card_h / 2.0,
+        card_w,
+        card_h,
+    );
+    ctx.scene.fill_rounded_rect(
+        card,
+        theme.radius.medium,
+        frosted_bg(theme, theme.colors.card_bg),
+    );
+    ctx.scene.stroke_rounded_rect(
+        card,
+        theme.radius.medium,
+        1.0,
+        theme.colors.border.scale_alpha(0.8),
+    );
+    let disc_r = (card.height() * 0.15).clamp(8.0, 15.0);
+    let disc = Point::new(card.center().x, card.y() + card.height() * 0.27);
+    ctx.scene
+        .fill_circle(disc, disc_r, accent.scale_alpha(0.22));
+    let icon_size = disc_r * 1.08;
+    paint_icon(
+        ctx,
+        if lock { IconName::Lock } else { IconName::User },
+        Rect::from_xywh(
+            disc.x - icon_size / 2.0,
+            disc.y - icon_size / 2.0,
+            icon_size,
+            icon_size,
+        ),
+        accent,
+    );
+    let dot_r = (card_w * 0.022).clamp(1.4, 2.6);
+    let dot_gap = dot_r * 3.2;
+    let dots = 5usize;
+    let total = dot_gap * (dots - 1) as f64;
+    let dot_y = card.y() + card.height() * 0.53;
+    for index in 0..dots {
+        ctx.scene.fill_circle(
+            Point::new(
+                card.center().x - total / 2.0 + index as f64 * dot_gap,
+                dot_y,
+            ),
+            dot_r,
+            theme.colors.dim_text.scale_alpha(0.8),
+        );
+    }
+    ctx.scene.fill_rect(
+        Rect::from_xywh(
+            card.x() + card.width() * 0.18,
+            dot_y + dot_r * 3.0,
+            card.width() * 0.64,
+            1.0,
+        ),
+        theme.colors.border.scale_alpha(0.8),
+    );
+    let button_h = (card.height() * 0.11).clamp(5.0, 11.0);
+    let button = Rect::from_xywh(
+        card.x() + card.width() * 0.20,
+        card.bottom() - card.height() * 0.16 - button_h,
+        card.width() * 0.60,
+        button_h,
+    );
+    ctx.scene.fill_rounded_rect(button, button_h / 2.0, accent);
+    ctx.scene.pop_clip();
+    ctx.scene
+        .stroke_rounded_rect(rect, radius, 1.0, theme.colors.border);
+}
+
+fn paint_login_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
+    let theme = *ctx.theme;
+    let action_label = app.tr("Apply changes");
+    let lay = status_hero_layout(hero, &theme, ctx.text, Some(action_label.as_str()));
+    paint_frosted_panel(ctx, hero, theme.radius.large);
+    let accent = app.greeter.accent.unwrap_or(libluna_core::Accent::Blue);
+    let image = app
+        .greeter
+        .wallpaper
+        .as_deref()
+        .and_then(wallpaper_thumbnail);
+    paint_auth_preview(
+        ctx,
+        lay.visual,
+        image.as_ref(),
+        false,
+        app.greeter.show_clock,
+        accent.color(),
+        false,
+        &theme,
+    );
+    let heading = app
+        .greeter
+        .wallpaper
+        .as_deref()
+        .map(pages::wallpaper_label)
+        .unwrap_or_else(|| app.tr("Gradient"));
+    let mut chips = vec![(theme_mode_label(app, app.greeter.theme), true)];
+    if app.greeter.show_clock {
+        chips.push((app.tr("Clock"), false));
+    }
+    let detail = if app.greeter_dirty {
+        app.tr("You have unsaved changes — administrator approval is required")
+    } else {
+        app.tr("Changes require administrator approval")
+    };
+    paint_status_hero_info(
+        app,
+        ctx,
+        &lay,
+        &theme,
+        &app.tr("Sign-in screen"),
+        &heading,
+        &detail,
+        &chips,
+        Some(action_label.as_str()),
+    );
+}
+
+fn paint_lock_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
+    let theme = *ctx.theme;
+    let lay = status_hero_layout(hero, &theme, ctx.text, None);
+    paint_frosted_panel(ctx, hero, theme.radius.large);
+    let accent = app.lock.accent.unwrap_or(libluna_core::Accent::Blue);
+    let solid = app.lock.wallpaper == libluna_core::LockWallpaper::None;
+    let image = (!solid)
+        .then(|| app.desktop_wallpaper.clone())
+        .flatten()
+        .and_then(|path| wallpaper_thumbnail(&path));
+    paint_auth_preview(
+        ctx,
+        lay.visual,
+        image.as_ref(),
+        solid,
+        app.lock.show_clock,
+        accent.color(),
+        true,
+        &theme,
+    );
+    let heading = if solid {
+        app.tr("Solid color")
+    } else {
+        app.tr("Desktop wallpaper")
+    };
+    let detail = if solid {
+        app.tr("No image — a quiet, dark background")
+    } else {
+        app.tr("The same wallpaper as the desktop, dimmed")
+    };
+    let mut chips = vec![(theme_mode_label(app, app.lock.theme), true)];
+    if app.lock.show_clock {
+        chips.push((app.tr("Clock"), false));
+    }
+    chips.push((accent.name().to_owned(), false));
+    paint_status_hero_info(
+        app,
+        ctx,
+        &lay,
+        &theme,
+        &app.tr("Lock screen"),
+        &heading,
+        &detail,
+        &chips,
+        None,
+    );
+}
+
+fn paint_default_apps_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
+    let theme = *ctx.theme;
+    let lay = status_hero_layout(hero, &theme, ctx.text, None);
+    paint_frosted_panel(ctx, hero, theme.radius.large);
+    paint_hero_visual_card(ctx, lay.visual, &theme);
+    let total = luna::default_apps::CATEGORIES.len();
+    let tiles = default_app_tile_rects(lay.visual, total);
+    let hovered = app
+        .pointer
+        .and_then(|p| tiles.iter().position(|tile| tile.contains(p)));
+    for (index, tile) in tiles.iter().enumerate() {
+        let assigned = app
+            .defaults
+            .current
+            .get(index)
+            .and_then(|value| value.as_ref())
+            .is_some();
+        let hover = hovered == Some(index);
+        if hover {
+            paint_soft_glow(
+                ctx,
+                tile.center(),
+                tile.width() * 0.80,
+                theme.colors.accent,
+                0.08,
+            );
+        }
+        paint_visual_card_bg(ctx, *tile, false, hover, &theme);
+        let icon_size = (tile.width().min(tile.height()) * 0.44).clamp(12.0, 26.0);
+        paint_icon(
+            ctx,
+            pages::category_icon(index),
+            Rect::from_xywh(
+                tile.center().x - icon_size / 2.0,
+                tile.center().y - icon_size / 2.0,
+                icon_size,
+                icon_size,
+            ),
+            if assigned {
+                theme.colors.text
+            } else {
+                theme.colors.dim_text
+            },
+        );
+        if assigned {
+            ctx.scene.fill_circle(
+                Point::new(tile.center().x, tile.bottom() - 8.0),
+                3.0,
+                theme.colors.accent,
+            );
+        }
+    }
+    let assigned = app
+        .defaults
+        .current
+        .iter()
+        .filter(|value| value.is_some())
+        .count()
+        .min(total);
+    let heading = app.tr_args(
+        "{n} of {total} set",
+        &[("n", &assigned.to_string()), ("total", &total.to_string())],
+    );
+    let chips = vec![(format!("{assigned}/{total}"), true)];
+    paint_status_hero_info(
+        app,
+        ctx,
+        &lay,
+        &theme,
+        &app.tr("Default apps"),
+        &heading,
+        &app.tr("Click a tile to choose an application"),
+        &chips,
+        None,
+    );
+}
+
+fn paint_shortcuts_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
+    let theme = *ctx.theme;
+    let lay = status_hero_layout(hero, &theme, ctx.text, None);
+    paint_frosted_panel(ctx, hero, theme.radius.large);
+    paint_hero_visual_card(ctx, lay.visual, &theme);
+
+    // W tle delikatna siatka klawiszy klawiatury.
+    let body = lay.visual.deflate(Insets::splat(12.0));
+    let pad = 8.0;
+    let gap = 4.0;
+    let rows = 3usize;
+    let cols = 6usize;
+    let key_w = ((body.width() - 2.0 * pad - (cols - 1) as f64 * gap) / cols as f64).max(4.0);
+    let key_h = ((body.height() - 2.0 * pad - (rows - 1) as f64 * gap) / rows as f64).max(4.0);
+    for row in 0..rows {
+        for col in 0..cols {
+            let key = Rect::from_xywh(
+                body.x() + pad + col as f64 * (key_w + gap),
+                body.y() + pad + row as f64 * (key_h + gap),
+                key_w,
+                key_h,
+            );
+            ctx.scene
+                .fill_rounded_rect(key, 4.0, theme.colors.shade.scale_alpha(0.75));
+            ctx.scene
+                .stroke_rounded_rect(key, 4.0, 1.0, theme.colors.border.scale_alpha(0.45));
+        }
+    }
+
+    let binding = app
+        .shortcuts
+        .binding(libluna_core::ShortcutAction::Overview)
+        .or_else(|| {
+            app.shortcuts
+                .binding(libluna_core::ShortcutAction::CloseWindow)
+        });
+    let label = binding
+        .map(|binding| binding.format())
+        .unwrap_or_else(|| "—".to_owned());
+    let parts: Vec<&str> = label.split('+').collect();
+    let n = parts.len().max(1) as f64;
+    let cap_h = (lay.visual.height() * 0.26).clamp(18.0, 32.0);
+    let cap_gap = 6.0;
+    let cap_w = ((lay.visual.width() * 0.68 - (n - 1.0) * cap_gap) / n).clamp(22.0, 74.0);
+    let total_w = n * cap_w + (n - 1.0) * cap_gap;
+    let left = lay.visual.center().x - total_w / 2.0;
+    let top = lay.visual.center().y - cap_h / 2.0;
+    paint_soft_glow(
+        ctx,
+        lay.visual.center(),
+        lay.visual.width() * 0.50,
+        theme.colors.accent,
+        0.10,
+    );
+    for (index, part) in parts.iter().enumerate() {
+        let cap = Rect::from_xywh(left + index as f64 * (cap_w + cap_gap), top, cap_w, cap_h);
+        ctx.scene
+            .fill_rounded_rect(cap, 6.0, theme.colors.accent.scale_alpha(0.22));
+        ctx.scene
+            .stroke_rounded_rect(cap, 6.0, 1.5, theme.colors.accent);
+        let size = (cap_h * 0.42).clamp(8.0, 13.0);
+        let text = fit_text(part, (cap_w - 6.0).max(4.0), size, weight::BOLD, ctx.text);
+        ctx.label_center(
+            cap.center().x,
+            cap.center().y,
+            &text,
+            size,
+            weight::BOLD,
+            theme.colors.text,
+        );
+    }
+
+    let heading = app.tr_args(
+        "{n} shortcuts",
+        &[("n", &libluna_core::ShortcutAction::ALL.len().to_string())],
+    );
+    let chips = vec![(label, true)];
+    paint_status_hero_info(
+        app,
+        ctx,
+        &lay,
+        &theme,
+        &app.tr("Shortcuts"),
+        &heading,
+        &app.tr("Click to record a new combination"),
+        &chips,
+        None,
+    );
+}
+
+fn paint_users_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
+    let theme = *ctx.theme;
+    let action_label = app.tr("Edit account");
+    let lay = status_hero_layout(hero, &theme, ctx.text, Some(action_label.as_str()));
+    paint_frosted_panel(ctx, hero, theme.radius.large);
+    paint_hero_visual_card(ctx, lay.visual, &theme);
+
+    let current = app.accounts.iter().find(|account| account.current);
+    let display_name = current
+        .map(|account| account.display_name().to_owned())
+        .unwrap_or_else(|| app.user.clone());
+    let initials = crate::avatar::initials(&display_name, &app.user);
+    let side = (lay.visual.width().min(lay.visual.height()) * 0.52).clamp(46.0, 96.0);
+    let avatar = Rect::from_xywh(
+        lay.visual.center().x - side / 2.0,
+        lay.visual.center().y - side / 2.0 - 4.0,
+        side,
+        side,
+    );
+    paint_soft_glow(ctx, avatar.center(), side * 0.85, theme.colors.accent, 0.12);
+    paint_avatar_control(ctx, avatar, app.avatar.as_ref(), &initials, &theme);
+    ctx.scene.stroke_rounded_rect(
+        avatar,
+        side / 2.0,
+        1.5,
+        theme.colors.accent.scale_alpha(0.55),
+    );
+
+    // Plakietka z kłódką, gdy konto ma klucz USB.
+    let has_active_usb = app.usb_keys.iter().any(|key| key.is_active());
+    if has_active_usb {
+        let badge = (side * 0.34).clamp(18.0, 30.0);
+        let rect = Rect::from_xywh(
+            avatar.right() - badge * 0.85,
+            avatar.bottom() - badge * 0.85,
+            badge,
+            badge,
+        );
+        ctx.scene
+            .fill_circle(rect.center(), badge / 2.0, theme.colors.accent);
+        let icon = badge * 0.56;
+        paint_icon(
+            ctx,
+            IconName::Lock,
+            Rect::from_xywh(
+                rect.center().x - icon / 2.0,
+                rect.center().y - icon / 2.0,
+                icon,
+                icon,
+            ),
+            theme.colors.accent_fg,
+        );
+    }
+
+    let role = if current.is_some_and(|account| account.is_admin()) {
+        app.tr("Administrator")
+    } else {
+        app.tr("Standard user")
+    };
+    let detail = current
+        .map(|account| format!("{} · {}", account.login, account.home))
+        .unwrap_or_else(|| app.user.clone());
+    let mut chips = vec![(role, true)];
+    if current.is_some() {
+        chips.push((app.tr("Current account"), false));
+    }
+    if has_active_usb {
+        chips.push((app.tr("USB unlock key"), false));
+    }
+    paint_status_hero_info(
+        app,
+        ctx,
+        &lay,
+        &theme,
+        &app.tr("Users"),
+        &display_name,
+        &detail,
+        &chips,
+        Some(action_label.as_str()),
+    );
+}
+
+fn hero_disc_geometry(lay: &StatusHeroLayout) -> (Point, f64) {
+    let radius = (lay.visual.width().min(lay.visual.height()) * 0.30).clamp(22.0, 46.0);
+    let center = Point::new(
+        lay.visual.center().x,
+        lay.visual.y() + lay.visual.height() * 0.42,
+    );
+    (center, radius)
+}
+
+fn placement_glyph(placement: Placement) -> &'static str {
+    match placement {
+        Placement::TopLeft => "↖",
+        Placement::TopRight => "↗",
+        Placement::BottomLeft => "↙",
+        Placement::BottomRight => "↘",
+    }
+}
+
+fn paint_storage_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
+    let theme = *ctx.theme;
+    let lay = status_hero_layout(hero, &theme, ctx.text, None);
+    paint_frosted_panel(ctx, hero, theme.radius.large);
+    paint_hero_visual_card(ctx, lay.visual, &theme);
+
+    let info = app.storage;
+    let fraction = info.map(|info| {
+        if info.total > 0 {
+            info.used as f64 / info.total as f64
+        } else {
+            0.0
+        }
+    });
+    let (center, radius) = hero_disc_geometry(&lay);
+    paint_hero_disc(
+        ctx,
+        center,
+        radius,
+        IconName::Memory,
+        info.is_some(),
+        fraction,
+        &theme,
+    );
+    let mut chips = Vec::new();
+    let heading;
+    let detail;
+    if let Some(info) = info {
+        let disk_pct = (fraction.unwrap_or(0.0) * 100.0).round() as u32;
+        heading = format!(
+            "{} / {}",
+            pages::format_bytes(info.used),
+            pages::format_bytes(info.total)
+        );
+        detail = format!(
+            "{}: {} ({disk_pct}%)",
+            app.tr("Available"),
+            pages::format_bytes(info.avail)
+        );
+        chips.push((format!("{disk_pct}%"), true));
+        if info.ram_total > 0 {
+            let ram_pct =
+                (info.ram_available as f64 / info.ram_total as f64 * 100.0).round() as u32;
+            chips.push((format!("{}: {ram_pct}%", app.tr("RAM")), false));
+        }
+        ctx.label_center(
+            lay.visual.center().x,
+            lay.visual.bottom() - 17.0,
+            &format!("{disk_pct}%"),
+            theme.typography.caption.size,
+            weight::MEDIUM,
+            theme.colors.text,
+        );
+    } else {
+        heading = app.tr("Storage information unavailable");
+        detail = app.tr("Could not read disk usage");
+    }
+    paint_status_hero_info(
+        app,
+        ctx,
+        &lay,
+        &theme,
+        &app.tr("Storage"),
+        &heading,
+        &detail,
+        &chips,
+        None,
+    );
+}
+
+fn paint_notifications_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
+    let theme = *ctx.theme;
+    let button = page_hero_button(app, Page::Notifications);
+    let lay = status_hero_layout(
+        hero,
+        &theme,
+        ctx.text,
+        button.as_ref().map(|(label, _)| label.as_str()),
+    );
+    paint_frosted_panel(ctx, hero, theme.radius.large);
+    paint_hero_visual_card(ctx, lay.visual, &theme);
+    let (center, radius) = hero_disc_geometry(&lay);
+    paint_hero_disc(ctx, center, radius, IconName::Bell, !app.dnd, None, &theme);
+    let heading = if app.dnd {
+        app.tr("Do Not Disturb")
+    } else {
+        app.tr("Notifications")
+    };
+    let detail = if app.notification_daemon.is_empty() {
+        app.tr("Checking…")
+    } else {
+        app.notification_daemon.clone()
+    };
+    let mut chips = vec![(
+        placement_glyph(app.notification_placement).to_owned(),
+        false,
+    )];
+    if app.dnd {
+        chips.push((app.tr("Do Not Disturb"), true));
+    }
+    paint_status_hero_info(
+        app,
+        ctx,
+        &lay,
+        &theme,
+        &app.tr("Notifications"),
+        &heading,
+        &detail,
+        &chips,
+        button.as_ref().map(|(label, _)| label.as_str()),
+    );
+}
+
+fn paint_security_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
+    let theme = *ctx.theme;
+    let button = page_hero_button(app, Page::Security);
+    let lay = status_hero_layout(
+        hero,
+        &theme,
+        ctx.text,
+        button.as_ref().map(|(label, _)| label.as_str()),
+    );
+    paint_frosted_panel(ctx, hero, theme.radius.large);
+    paint_hero_visual_card(ctx, lay.visual, &theme);
+    let (center, radius) = hero_disc_geometry(&lay);
+    paint_hero_disc(
+        ctx,
+        center,
+        radius,
+        IconName::Shield,
+        app.security_enabled,
+        None,
+        &theme,
+    );
+    let state = if app.security_enabled {
+        app.tr("On")
+    } else {
+        app.tr("Off")
+    };
+    let heading = format!("{}: {state}", app.tr("Privacy monitor"));
+    let detail = app.tr("Monitor and enforce app access to microphone, camera and network");
+    let activities = app.security.activities.len();
+    let pending = app.security.prompts.len();
+    let chips = vec![
+        (
+            format!("{}: {activities}", app.tr("Active permissions")),
+            activities > 0,
+        ),
+        (
+            format!("{}: {pending}", app.tr("Pending requests")),
+            pending > 0,
+        ),
+    ];
+    paint_status_hero_info(
+        app,
+        ctx,
+        &lay,
+        &theme,
+        &app.tr("Privacy and Security"),
+        &heading,
+        &detail,
+        &chips,
+        button.as_ref().map(|(label, _)| label.as_str()),
+    );
+}
+
+fn paint_language_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
+    let theme = *ctx.theme;
+    let lay = status_hero_layout(hero, &theme, ctx.text, None);
+    paint_frosted_panel(ctx, hero, theme.radius.large);
+    paint_hero_visual_card(ctx, lay.visual, &theme);
+    let (center, radius) = hero_disc_geometry(&lay);
+    paint_hero_disc(ctx, center, radius, IconName::Globe, true, None, &theme);
+    let heading = app
+        .languages
+        .iter()
+        .find(|(code, _)| *code == app.language)
+        .map(|(code, name)| format!("{name} ({code})"))
+        .unwrap_or_else(|| app.language.clone());
+    let locale = app.region.effective_locale();
+    let timezone = app.region.effective_timezone();
+    let detail = format!("{locale} · {timezone}");
+    let chips = vec![(app.language.clone(), true), (timezone, false)];
+    paint_status_hero_info(
+        app,
+        ctx,
+        &lay,
+        &theme,
+        &app.tr("Language and Region"),
+        &heading,
+        &detail,
+        &chips,
+        None,
+    );
+}
+
+fn paint_accessibility_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
+    let theme = *ctx.theme;
+    let lay = status_hero_layout(hero, &theme, ctx.text, None);
+    paint_frosted_panel(ctx, hero, theme.radius.large);
+    paint_hero_visual_card(ctx, lay.visual, &theme);
+    let (center, radius) = hero_disc_geometry(&lay);
+    let scale = app.accessibility.text_scale;
+    let active = scale > 100 || app.accessibility.high_contrast || app.accessibility.reduce_motion;
+    paint_hero_disc(ctx, center, radius, IconName::User, active, None, &theme);
+    let heading = format!("{scale} %");
+    let detail = app.tr("Applies to all Luna applications and the shell");
+    let mut chips = Vec::new();
+    if app.accessibility.high_contrast {
+        chips.push((app.tr("High contrast"), true));
+    }
+    if app.accessibility.reduce_motion {
+        chips.push((app.tr("Reduce motion"), true));
+    }
+    if chips.is_empty() {
+        chips.push((app.tr("Contrast"), false));
+    }
+    paint_status_hero_info(
+        app,
+        ctx,
+        &lay,
+        &theme,
+        &app.tr("Accessibility"),
+        &heading,
+        &detail,
+        &chips,
+        None,
+    );
+}
+
+fn hero_power_profile_label(app: &SettingsApp, name: &str) -> String {
+    match name {
+        "power-saver" => app.tr("Power saver"),
+        "balanced" => app.tr("Balanced"),
+        "performance" => app.tr("Performance"),
+        other => other.to_owned(),
+    }
+}
+
+fn paint_power_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
+    let theme = *ctx.theme;
+    let lay = status_hero_layout(hero, &theme, ctx.text, None);
+    paint_frosted_panel(ctx, hero, theme.radius.large);
+    paint_hero_visual_card(ctx, lay.visual, &theme);
+    let (center, radius) = hero_disc_geometry(&lay);
+    let battery = app.battery;
+    let active = battery.is_some_and(|battery| battery.charging || battery.percent > 20);
+    paint_hero_disc(
+        ctx,
+        center,
+        radius,
+        if battery.is_some() {
+            IconName::Battery
+        } else {
+            IconName::Power
+        },
+        active,
+        battery.map(|battery| battery.percent as f64 / 100.0),
+        &theme,
+    );
+    let (heading, detail) = match battery {
+        Some(battery) => {
+            let status = if battery.charging {
+                app.tr("Charging")
+            } else {
+                app.tr("Discharging")
+            };
+            let detail = match battery.minutes {
+                Some(minutes) if minutes > 0 => {
+                    format!("{status} · {} h {} min", minutes / 60, minutes % 60)
+                }
+                _ => status,
+            };
+            (format!("{}%", battery.percent), detail)
+        }
+        None => (app.tr("No battery (desktop)"), app.tr("Battery status")),
+    };
+    let mut chips = Vec::new();
+    if let Some(profile) = &app.power_profile {
+        chips.push((hero_power_profile_label(app, profile), true));
+    }
+    if app.power_saver {
+        chips.push((app.tr("Power saver"), true));
+    }
+    if chips.is_empty() {
+        chips.push((app.tr("Power"), false));
+    }
+    paint_status_hero_info(
+        app,
+        ctx,
+        &lay,
+        &theme,
+        &app.tr("Power"),
+        &heading,
+        &detail,
+        &chips,
+        None,
+    );
+}
+
+fn paint_printers_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
+    let theme = *ctx.theme;
+    let button = page_hero_button(app, Page::Printers);
+    let lay = status_hero_layout(
+        hero,
+        &theme,
+        ctx.text,
+        button.as_ref().map(|(label, _)| label.as_str()),
+    );
+    paint_frosted_panel(ctx, hero, theme.radius.large);
+    paint_hero_visual_card(ctx, lay.visual, &theme);
+    let (center, radius) = hero_disc_geometry(&lay);
+    let count = app.printers.printers.len();
+    paint_hero_disc(
+        ctx,
+        center,
+        radius,
+        IconName::Printer,
+        count > 0,
+        None,
+        &theme,
+    );
+    let heading = if count == 0 {
+        app.tr("No printers found")
+    } else {
+        format!("{}: {count}", app.tr("Printers"))
+    };
+    let default = app
+        .printers
+        .printers
+        .iter()
+        .find(|printer| printer.is_default);
+    let detail = if let Some(printer) = default {
+        printer.name.clone()
+    } else if let Some(error) = &app.printers.error {
+        error.clone()
+    } else {
+        app.tr("Make sure CUPS is running")
+    };
+    let mut chips = Vec::new();
+    if let Some(printer) = default {
+        chips.push((printer.name.clone(), true));
+    }
+    chips.push(("CUPS".to_owned(), false));
+    paint_status_hero_info(
+        app,
+        ctx,
+        &lay,
+        &theme,
+        &app.tr("Printers"),
+        &heading,
+        &detail,
+        &chips,
+        button.as_ref().map(|(label, _)| label.as_str()),
+    );
+}
+
+fn paint_system_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
+    let theme = *ctx.theme;
+    let lay = status_hero_layout(hero, &theme, ctx.text, None);
+    paint_frosted_panel(ctx, hero, theme.radius.large);
+    paint_hero_visual_card(ctx, lay.visual, &theme);
+    let (center, radius) = hero_disc_geometry(&lay);
+    paint_hero_disc(ctx, center, radius, IconName::Settings, true, None, &theme);
+    let system = libluna_services::os::name();
+    let heading = if system.trim().is_empty() {
+        "Linux".to_owned()
+    } else {
+        system
+    };
+    let detail = format!("{} · {}", app.user, std::env::consts::ARCH);
+    let chips = vec![
+        ("Selene".to_owned(), true),
+        ("libLuna".to_owned(), false),
+        (libluna_core::VERSION.to_owned(), false),
+    ];
+    paint_status_hero_info(
+        app,
+        ctx,
+        &lay,
+        &theme,
+        &app.tr("System"),
+        &heading,
+        &detail,
+        &chips,
+        None,
+    );
+}
+
+fn paint_about_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
+    let theme = *ctx.theme;
+    let lay = status_hero_layout(hero, &theme, ctx.text, None);
+    paint_frosted_panel(ctx, hero, theme.radius.large);
+    paint_hero_visual_card(ctx, lay.visual, &theme);
+    let (center, radius) = hero_disc_geometry(&lay);
+    paint_hero_disc(ctx, center, radius, IconName::Moon, true, None, &theme);
+    let heading = format!("Luna {}", libluna_core::VERSION);
+    let detail = app.tr("Luna is a lightweight desktop environment written in Rust.");
+    let chips = vec![
+        ("Selene".to_owned(), true),
+        ("libLuna".to_owned(), false),
+        ("GPL-3.0-or-later".to_owned(), false),
+    ];
+    paint_status_hero_info(
+        app,
+        ctx,
+        &lay,
+        &theme,
+        &app.tr("About"),
+        &heading,
+        &detail,
+        &chips,
+        None,
+    );
 }
 
 /// Podgląd motywu: miniaturowe okno w barwach akcentu i kilka ikon.
@@ -401,7 +2353,7 @@ fn paint_theme_preview(
 ) {
     let radius = theme.radius.medium;
     ctx.scene
-        .fill_rounded_rect(rect, radius, theme.colors.card_bg);
+        .fill_rounded_rect(rect, radius, frosted_bg(theme, theme.colors.card_bg));
     ctx.scene
         .stroke_rounded_rect(rect, radius, 1.0, theme.colors.border);
 
@@ -460,67 +2412,782 @@ fn paint_theme_preview(
     }
 }
 
+/// Szerokość nowoczesnej kontrolki graficznej (karty/miniatury) w wierszu.
+fn visual_control_width(row_width: f64, theme: &Theme, fraction: f64, max: f64) -> f64 {
+    let pad = 2.0 * theme.metrics.row.pad_x + theme.metrics.row.gap;
+    let avail = (row_width - pad).max(240.0);
+    (avail * fraction)
+        .clamp(260.0, max)
+        .min((avail - 170.0).max(220.0))
+}
+
+/// Równe prostokąty kart w poziomym rzędzie.
+fn visual_card_rects(area: Rect, count: usize, gap: f64) -> Vec<Rect> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let width = ((area.width() - gap * (count.saturating_sub(1) as f64)) / count as f64).max(8.0);
+    (0..count)
+        .map(|index| {
+            Rect::from_xywh(
+                area.x() + index as f64 * (width + gap),
+                area.y(),
+                width,
+                area.height(),
+            )
+        })
+        .collect()
+}
+
+/// Wbudowana grafika pulpitu (podgląd, gdy nie wybrano pliku).
+fn paint_builtin_wallpaper(ctx: &mut PaintCtx, rect: Rect, radius: f64, theme: &Theme) {
+    if rect.width() < 2.0 || rect.height() < 2.0 {
+        return;
+    }
+    let dark = theme.appearance == Appearance::Dark;
+    let base = if dark {
+        Color::from_rgba8(0x0a, 0x14, 0x24, 0xff)
+    } else {
+        Color::from_rgba8(0xdc, 0xee, 0xf6, 0xff)
+    };
+    ctx.scene.fill_rounded_rect(rect, radius, base);
+    ctx.scene.push_clip_rounded(rect, radius);
+    let accent = theme.colors.accent;
+    let violet = Color::from_rgba8(0x7a, 0x5c, 0xf0, 0xff);
+    let blue = Color::from_rgba8(0x2e, 0x82, 0xd8, 0xff);
+    let alpha = if dark { 0.34 } else { 0.26 };
+    let span = rect.width().max(rect.height());
+    let blobs = [
+        (0.12, 0.88, 0.62, accent),
+        (0.86, 0.16, 0.56, accent.lerp(violet, 0.55)),
+        (0.62, 0.96, 0.42, accent.lerp(blue, 0.55)),
+        (0.10, 0.12, 0.32, accent.lerp(Color::WHITE, 0.35)),
+    ];
+    for (fx, fy, fr, color) in blobs {
+        paint_soft_glow(
+            ctx,
+            Point::new(rect.x() + rect.width() * fx, rect.y() + rect.height() * fy),
+            span * fr,
+            color,
+            alpha,
+        );
+    }
+    let moon = (rect.height() * 0.30).clamp(16.0, 46.0);
+    if rect.width() > moon + 28.0 {
+        paint_icon_themed(
+            ctx,
+            IconName::Moon,
+            Rect::from_xywh(rect.right() - moon - 14.0, rect.y() + 12.0, moon, moon),
+            accent.lerp(Color::WHITE, 0.45).with_alpha(0.55),
+            IconTheme::Monochrome,
+        );
+    }
+    ctx.scene.pop_clip();
+}
+
+/// Rysuje obraz wypełniający prostokąt („cover”) z przycięciem do zaokrąglenia.
+fn paint_image_cover(ctx: &mut PaintCtx, image: &Arc<ImageData>, rect: Rect, radius: f64) {
+    let iw = image.width.max(1) as f64;
+    let ih = image.height.max(1) as f64;
+    if iw <= 0.0 || ih <= 0.0 {
+        return;
+    }
+    let scale = (rect.width() / iw).max(rect.height() / ih);
+    let (w, h) = (iw * scale, ih * scale);
+    let dest = Rect::from_xywh(rect.center().x - w / 2.0, rect.center().y - h / 2.0, w, h);
+    ctx.scene.push_clip_rounded(rect, radius);
+    ctx.scene.image(dest, Arc::clone(image));
+    ctx.scene.pop_clip();
+}
+
+/// Tło karty graficznej (zaznaczenie akcentem, hover, spoczynek).
+fn paint_visual_card_bg(
+    ctx: &mut PaintCtx,
+    rect: Rect,
+    active: bool,
+    hovered: bool,
+    theme: &Theme,
+) {
+    let radius = theme.radius.medium;
+    if active {
+        ctx.scene
+            .fill_rounded_rect(rect, radius, theme.colors.accent.scale_alpha(0.16));
+        ctx.scene
+            .stroke_rounded_rect(rect, radius, 2.0, theme.colors.accent);
+    } else if hovered {
+        ctx.scene
+            .fill_rounded_rect(rect, radius, theme.colors.shade.scale_alpha(1.8));
+        ctx.scene
+            .stroke_rounded_rect(rect, radius, 1.0, theme.colors.border);
+    } else {
+        ctx.scene
+            .fill_rounded_rect(rect, radius, theme.colors.shade.scale_alpha(0.75));
+        ctx.scene
+            .stroke_rounded_rect(rect, radius, 1.0, theme.colors.border);
+    }
+}
+
+/// Galeria miniatur tapet w wierszu „Szybki wybór”.
+fn paint_wallpaper_gallery(
+    ctx: &mut PaintCtx,
+    control: Rect,
+    tiles: &[pages::WallpaperTile],
+    pointer: Option<Point>,
+    theme: &Theme,
+) {
+    for (tile, rect) in tiles
+        .iter()
+        .zip(visual_card_rects(control, tiles.len(), 10.0))
+    {
+        let radius = theme.radius.small.max(8.0);
+        let hovered = pointer.is_some_and(|p| rect.contains(p));
+        ctx.scene
+            .fill_rounded_rect(rect, radius, theme.colors.shade);
+        match &tile.path {
+            Some(path) => match wallpaper_thumbnail(path) {
+                Some(image) => paint_image_cover(ctx, &image, rect, radius),
+                None => paint_builtin_wallpaper(ctx, rect, radius, theme),
+            },
+            None => paint_builtin_wallpaper(ctx, rect, radius, theme),
+        }
+        let strip_h = 22.0_f64.min(rect.height() * 0.34);
+        ctx.scene.push_clip_rounded(rect, radius);
+        ctx.scene.fill_rect(
+            Rect::from_xywh(rect.x(), rect.bottom() - strip_h, rect.width(), strip_h),
+            Color::rgba(0.03, 0.05, 0.08, 0.62),
+        );
+        ctx.scene.pop_clip();
+        let caption = theme.typography.caption.size;
+        let label = fit_text(
+            &tile.label,
+            (rect.width() - 12.0).max(0.0),
+            caption,
+            weight::MEDIUM,
+            ctx.text,
+        );
+        ctx.label_center(
+            rect.center().x,
+            rect.bottom() - strip_h / 2.0,
+            &label,
+            caption,
+            weight::MEDIUM,
+            Color::rgba(1.0, 1.0, 1.0, 0.95),
+        );
+        let (width, border) = if tile.selected {
+            (2.0, theme.colors.accent)
+        } else if hovered {
+            (1.5, theme.colors.text.scale_alpha(0.65))
+        } else {
+            (1.0, theme.colors.border)
+        };
+        ctx.scene.stroke_rounded_rect(rect, radius, width, border);
+        if tile.selected {
+            let center = Point::new(rect.right() - 13.0, rect.y() + 13.0);
+            ctx.scene.fill_circle(center, 9.0, theme.colors.accent);
+            paint_icon(
+                ctx,
+                IconName::Check,
+                Rect::from_xywh(center.x - 5.0, center.y - 5.0, 10.0, 10.0),
+                theme.colors.accent_fg,
+            );
+        }
+    }
+}
+
+/// Graficzny wybór położenia panelu: 4 mini-ekrany z paskiem przy krawędzi.
+fn paint_panel_position_cards(
+    ctx: &mut PaintCtx,
+    control: Rect,
+    options: &[String],
+    selected: usize,
+    pointer: Option<Point>,
+    theme: &Theme,
+) {
+    let rects = visual_card_rects(control, options.len(), 10.0);
+    for (index, (rect, label)) in rects.iter().zip(options).enumerate() {
+        let active = index == selected;
+        let hovered = pointer.is_some_and(|p| rect.contains(p));
+        paint_visual_card_bg(ctx, *rect, active, hovered, theme);
+        let screen = Rect::from_xywh(
+            rect.x() + 8.0,
+            rect.y() + 7.0,
+            (rect.width() - 16.0).max(12.0),
+            (rect.height() - 30.0).max(14.0),
+        );
+        ctx.scene
+            .fill_rounded_rect(screen, 5.0, theme.colors.window_bg.scale_alpha(0.55));
+        ctx.scene
+            .stroke_rounded_rect(screen, 5.0, 1.0, theme.colors.border.scale_alpha(0.75));
+        // Dwie mini-ikonki pulpitu, żeby kafelek czytał się jak ekran.
+        for row in 0..2 {
+            let icon = Rect::from_xywh(
+                screen.x() + 7.0,
+                screen.y() + 7.0 + row as f64 * 9.0,
+                5.0,
+                5.0,
+            );
+            ctx.scene
+                .fill_rounded_rect(icon, 1.5, theme.colors.dim_text.scale_alpha(0.42));
+        }
+        let thickness = 4.5;
+        let bar = match index {
+            0 => Rect::from_xywh(screen.x(), screen.y(), screen.width(), thickness),
+            1 => Rect::from_xywh(
+                screen.x(),
+                screen.bottom() - thickness,
+                screen.width(),
+                thickness,
+            ),
+            2 => Rect::from_xywh(screen.x(), screen.y(), thickness, screen.height()),
+            _ => Rect::from_xywh(
+                screen.right() - thickness,
+                screen.y(),
+                thickness,
+                screen.height(),
+            ),
+        };
+        let color = if active {
+            theme.colors.accent
+        } else {
+            theme.colors.dim_text.scale_alpha(0.65)
+        };
+        ctx.scene.fill_rounded_rect(bar, 2.0, color);
+        ctx.label_center(
+            rect.center().x,
+            rect.bottom() - 14.0,
+            label,
+            theme.typography.caption.size,
+            if active {
+                weight::MEDIUM
+            } else {
+                weight::NORMAL
+            },
+            if active {
+                theme.colors.text
+            } else {
+                theme.colors.dim_text
+            },
+        );
+    }
+}
+
+/// Graficzny wybór wyglądu panelu: pełna belka vs pływająca zaokrąglona.
+fn paint_panel_look_cards(
+    ctx: &mut PaintCtx,
+    control: Rect,
+    options: &[String],
+    selected: usize,
+    pointer: Option<Point>,
+    theme: &Theme,
+) {
+    let rects = visual_card_rects(control, options.len(), 10.0);
+    for (index, (rect, label)) in rects.iter().zip(options).enumerate() {
+        let active = index == selected;
+        let hovered = pointer.is_some_and(|p| rect.contains(p));
+        paint_visual_card_bg(ctx, *rect, active, hovered, theme);
+        let screen = Rect::from_xywh(
+            rect.x() + 8.0,
+            rect.y() + 7.0,
+            (rect.width() - 16.0).max(12.0),
+            (rect.height() - 30.0).max(14.0),
+        );
+        ctx.scene
+            .fill_rounded_rect(screen, 5.0, theme.colors.window_bg.scale_alpha(0.55));
+        ctx.scene
+            .stroke_rounded_rect(screen, 5.0, 1.0, theme.colors.border.scale_alpha(0.75));
+        for row in 0..2 {
+            let icon = Rect::from_xywh(
+                screen.x() + 9.0,
+                screen.y() + 10.0 + row as f64 * 9.0,
+                5.0,
+                5.0,
+            );
+            ctx.scene
+                .fill_rounded_rect(icon, 1.5, theme.colors.dim_text.scale_alpha(0.42));
+        }
+        let color = if active {
+            theme.colors.accent
+        } else {
+            theme.colors.dim_text.scale_alpha(0.65)
+        };
+        let bar = if index == 0 {
+            Rect::from_xywh(screen.x(), screen.y(), screen.width(), 5.0)
+        } else {
+            Rect::from_xywh(
+                screen.x() + 6.0,
+                screen.y() + 6.0,
+                (screen.width() - 12.0).max(8.0),
+                5.5,
+            )
+        };
+        ctx.scene.fill_rounded_rect(bar, 2.5, color);
+        ctx.label_center(
+            rect.center().x,
+            rect.bottom() - 14.0,
+            label,
+            theme.typography.caption.size,
+            if active {
+                weight::MEDIUM
+            } else {
+                weight::NORMAL
+            },
+            if active {
+                theme.colors.text
+            } else {
+                theme.colors.dim_text
+            },
+        );
+    }
+}
+
+struct DesktopHeroLayout {
+    preview: Rect,
+    info: Rect,
+    browse: Rect,
+}
+
+fn desktop_hero_layout(
+    app: &SettingsApp,
+    hero: Rect,
+    theme: &Theme,
+    text: &dyn TextLayout,
+) -> DesktopHeroLayout {
+    let pad = 16.0;
+    let inner = Rect::from_xywh(
+        hero.x() + pad,
+        hero.y() + pad,
+        (hero.width() - 2.0 * pad).max(1.0),
+        (hero.height() - 2.0 * pad).max(1.0),
+    );
+    let gap = 18.0;
+    let max_preview = (inner.height() * 16.0 / 9.0).max(120.0);
+    let reserve_info = (inner.width() - 220.0 - gap).max(120.0);
+    let preview_w = (inner.width() * 0.40)
+        .min(max_preview)
+        .min(reserve_info)
+        .clamp(120.0_f64.min(inner.width()), inner.width().max(1.0));
+    let preview = Rect::from_xywh(inner.x(), inner.y(), preview_w, inner.height());
+    let info_x = preview.right() + gap;
+    let info = Rect::from_xywh(
+        info_x,
+        inner.y(),
+        (inner.right() - info_x).max(0.0),
+        inner.height(),
+    );
+    let button_h = theme.metrics.button.height.clamp(28.0, 34.0);
+    let browse_w = Button::new(app.tr("Browse…")).width(text, theme);
+    let browse = Rect::from_xywh(info.x(), inner.bottom() - button_h, browse_w, button_h);
+    DesktopHeroLayout {
+        preview,
+        info,
+        browse,
+    }
+}
+
+fn paint_desktop_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect, text: &dyn TextLayout) {
+    let theme = *ctx.theme;
+    paint_frosted_panel(ctx, hero, theme.radius.large);
+    let lay = desktop_hero_layout(app, hero, &theme, text);
+
+    // Podgląd pulpitu (16:9): tapeta / wbudowana grafika, ikony i panel.
+    let preview_radius = theme.radius.medium;
+    let current = if app.demo {
+        None
+    } else {
+        app.desktop_wallpaper.clone()
+    };
+    let image = current.as_deref().and_then(wallpaper_thumbnail);
+    match image {
+        Some(image) => {
+            ctx.scene
+                .fill_rounded_rect(lay.preview, preview_radius, theme.colors.shade);
+            paint_image_cover(ctx, &image, lay.preview, preview_radius);
+        }
+        None => paint_builtin_wallpaper(ctx, lay.preview, preview_radius, &theme),
+    }
+    ctx.scene.push_clip_rounded(lay.preview, preview_radius);
+    paint_desktop_hero_icons(app, ctx, lay.preview);
+    paint_desktop_hero_panel(app, ctx, lay.preview);
+    ctx.scene.pop_clip();
+    ctx.scene
+        .stroke_rounded_rect(lay.preview, preview_radius, 1.0, theme.colors.border);
+
+    if lay.info.width() < 60.0 {
+        return;
+    }
+    let caption = theme.typography.caption.size;
+    let heading = theme.typography.heading.size;
+    let x = lay.info.x();
+    let w = lay.info.width();
+    let mut y = lay.info.y() + caption * 0.6;
+    ctx.label_left(
+        x,
+        y,
+        &app.tr("Desktop preview"),
+        caption,
+        weight::BOLD,
+        theme.colors.accent,
+    );
+    y += caption * 0.8 + 6.0 + heading * 0.6;
+    let name = current
+        .as_deref()
+        .map(pages::wallpaper_label)
+        .unwrap_or_else(|| app.tr("Built-in wallpaper"));
+    let name = fit_text(&name, w, heading, weight::BOLD, ctx.text);
+    ctx.label_left(x, y, &name, heading, weight::BOLD, theme.colors.text);
+    y += heading * 0.6 + 4.0 + caption * 0.65;
+    let sub = current
+        .as_deref()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| app.tr("Built-in graphic"));
+    let sub = fit_text(&sub, w, caption, weight::NORMAL, ctx.text);
+    ctx.label_left(x, y, &sub, caption, weight::NORMAL, theme.colors.dim_text);
+
+    let chip_y = (y + caption * 0.75 + 18.0).min(lay.browse.y() - 20.0);
+    if chip_y > y + 10.0 {
+        let position = match app.panel.position {
+            libluna_core::PanelPosition::Top => app.tr("Top"),
+            libluna_core::PanelPosition::Bottom => app.tr("Bottom"),
+            libluna_core::PanelPosition::Left => app.tr("Left"),
+            libluna_core::PanelPosition::Right => app.tr("Right"),
+        };
+        let look = match app.panel.look {
+            libluna_core::PanelLook::Luna => app.tr("Luna"),
+            libluna_core::PanelLook::Floating => app.tr("Floating"),
+        };
+        let mut cx = x;
+        cx += paint_hero_chip(ctx, cx, chip_y, &position, true, &theme) + 6.0;
+        if cx + 60.0 < lay.info.right() {
+            cx += paint_hero_chip(ctx, cx, chip_y, &look, false, &theme) + 6.0;
+        }
+        let size_label = format!("{} px", app.desktop.icon_size.round() as u32);
+        if cx + 50.0 < lay.info.right() {
+            cx += paint_hero_chip(ctx, cx, chip_y, &size_label, false, &theme) + 6.0;
+        }
+        if app.desktop.labels && cx + 50.0 < lay.info.right() {
+            let _ = paint_hero_chip(ctx, cx, chip_y, &app.tr("Labels"), false, &theme);
+        }
+    }
+
+    let mut browse = Button::new(app.tr("Browse…")).variant(ButtonVariant::Suggested);
+    browse.set_hovered(app.pointer.is_some_and(|p| lay.browse.contains(p)));
+    browse.paint(ctx, lay.browse);
+}
+
+fn paint_desktop_hero_icons(app: &SettingsApp, ctx: &mut PaintCtx, screen: Rect) {
+    let theme = *ctx.theme;
+    let inset = 12.0;
+    let panel_space = 26.0;
+    let content = match app.panel.position {
+        libluna_core::PanelPosition::Top => Rect::from_xywh(
+            screen.x() + inset,
+            screen.y() + panel_space,
+            (screen.width() - 2.0 * inset).max(0.0),
+            (screen.height() - panel_space - inset).max(0.0),
+        ),
+        libluna_core::PanelPosition::Bottom => Rect::from_xywh(
+            screen.x() + inset,
+            screen.y() + inset,
+            (screen.width() - 2.0 * inset).max(0.0),
+            (screen.height() - panel_space - inset).max(0.0),
+        ),
+        libluna_core::PanelPosition::Left => Rect::from_xywh(
+            screen.x() + panel_space,
+            screen.y() + inset,
+            (screen.width() - panel_space - inset).max(0.0),
+            (screen.height() - 2.0 * inset).max(0.0),
+        ),
+        libluna_core::PanelPosition::Right => Rect::from_xywh(
+            screen.x() + inset,
+            screen.y() + inset,
+            (screen.width() - panel_space - inset).max(0.0),
+            (screen.height() - 2.0 * inset).max(0.0),
+        ),
+    };
+    if content.width() < 60.0 || content.height() < 40.0 {
+        return;
+    }
+    let scale = (app.desktop.icon_size as f64 / 64.0).clamp(0.75, 1.4);
+    let icon = (26.0 * scale).clamp(18.0, 36.0);
+    let labels = app.desktop.labels;
+    let cell_h = icon + if labels { 17.0 } else { 8.0 } + 8.0;
+    let cell_w = (icon + 26.0).max(58.0);
+    let gap = 6.0;
+    let icons = [
+        (IconName::Home, "Home"),
+        (IconName::Files, "Files"),
+        (IconName::Terminal, "Terminal"),
+        (IconName::Trash, "Trash"),
+    ];
+    for (index, (icon_name, label_key)) in icons.iter().enumerate() {
+        let column = index % 2;
+        let row = index / 2;
+        let cell_x = content.x() + column as f64 * (cell_w + gap);
+        let cell_y = content.y() + row as f64 * (cell_h + gap);
+        if cell_x + cell_w > content.right() + 0.5 || cell_y + cell_h > content.bottom() + 1.0 {
+            continue;
+        }
+        let tile = Rect::from_xywh(cell_x + (cell_w - icon) / 2.0, cell_y, icon, icon);
+        ctx.scene.fill_rounded_rect(
+            Rect::from_xywh(tile.x(), tile.y() + 1.5, tile.width(), tile.height()),
+            theme.radius.small,
+            Color::BLACK.with_alpha(0.22),
+        );
+        ctx.scene.fill_rounded_rect(
+            tile,
+            theme.radius.small,
+            Color::rgba(0.04, 0.07, 0.11, 0.55),
+        );
+        ctx.scene
+            .stroke_rounded_rect(tile, theme.radius.small, 1.0, Color::WHITE.with_alpha(0.22));
+        paint_icon(
+            ctx,
+            *icon_name,
+            tile.deflate(Insets::splat(icon * 0.20)),
+            Color::WHITE.with_alpha(0.92),
+        );
+        if labels {
+            let caption = (theme.typography.caption.size * 0.82).clamp(8.0, 10.5);
+            let label = fit_text(
+                &app.tr(*label_key),
+                cell_w - 4.0,
+                caption,
+                weight::MEDIUM,
+                ctx.text,
+            );
+            let text_w = ctx.measure(&label, caption, weight::MEDIUM);
+            let pill = Rect::from_xywh(
+                tile.center().x - text_w / 2.0 - 4.0,
+                tile.bottom() + 3.0,
+                text_w + 8.0,
+                caption + 5.0,
+            );
+            ctx.scene
+                .fill_rounded_rect(pill, 4.0, Color::BLACK.with_alpha(0.42));
+            ctx.label_center(
+                pill.center().x,
+                pill.center().y,
+                &label,
+                caption,
+                weight::MEDIUM,
+                Color::WHITE.with_alpha(0.96),
+            );
+        }
+    }
+}
+
+fn paint_desktop_hero_panel(app: &SettingsApp, ctx: &mut PaintCtx, screen: Rect) {
+    let theme = *ctx.theme;
+    let position = app.panel.position;
+    let floating = app.panel.look == libluna_core::PanelLook::Floating;
+    let margin = if floating { 7.0 } else { 0.0 };
+    let horizontal = position.is_horizontal();
+    let thickness = if horizontal {
+        (screen.height() * 0.12).clamp(15.0, 20.0)
+    } else {
+        (screen.width() * 0.075).clamp(15.0, 20.0)
+    };
+    let bar = match position {
+        libluna_core::PanelPosition::Top => Rect::from_xywh(
+            screen.x() + margin,
+            screen.y() + margin,
+            (screen.width() - 2.0 * margin).max(0.0),
+            thickness,
+        ),
+        libluna_core::PanelPosition::Bottom => Rect::from_xywh(
+            screen.x() + margin,
+            screen.bottom() - margin - thickness,
+            (screen.width() - 2.0 * margin).max(0.0),
+            thickness,
+        ),
+        libluna_core::PanelPosition::Left => Rect::from_xywh(
+            screen.x() + margin,
+            screen.y() + margin,
+            thickness,
+            (screen.height() - 2.0 * margin).max(0.0),
+        ),
+        libluna_core::PanelPosition::Right => Rect::from_xywh(
+            screen.right() - margin - thickness,
+            screen.y() + margin,
+            thickness,
+            (screen.height() - 2.0 * margin).max(0.0),
+        ),
+    };
+    let radius = if floating { thickness / 2.0 } else { 0.0 };
+    if floating {
+        ctx.scene.fill_rounded_rect(
+            Rect::from_xywh(bar.x(), bar.y() + 1.5, bar.width(), bar.height()),
+            radius,
+            Color::BLACK.with_alpha(0.16),
+        );
+    }
+    let fill = frosted_bg(&theme, theme.colors.headerbar_bg);
+    ctx.scene.fill_rounded_rect(bar, radius, fill);
+    ctx.scene
+        .stroke_rounded_rect(bar, radius, 1.0, theme.colors.border.scale_alpha(0.8));
+    if horizontal {
+        let cy = bar.center().y;
+        let dot = (thickness * 0.14).clamp(2.0, 3.0);
+        ctx.scene.fill_circle(
+            Point::new(bar.x() + thickness * 0.55, cy),
+            dot,
+            theme.colors.accent,
+        );
+        let pill_h = (thickness * 0.36).clamp(4.0, 7.0);
+        let pill_w = (bar.width() * 0.10).clamp(16.0, 36.0);
+        ctx.scene.fill_rounded_rect(
+            Rect::from_xywh(
+                bar.x() + thickness * 0.95,
+                cy - pill_h / 2.0,
+                pill_w,
+                pill_h,
+            ),
+            pill_h / 2.0,
+            theme.colors.accent.scale_alpha(0.45),
+        );
+        let clock_w = (bar.width() * 0.13).clamp(34.0, 58.0);
+        let clock_h = (thickness * 0.64).clamp(9.0, 13.0);
+        let clock = Rect::from_xywh(
+            bar.center().x - clock_w / 2.0,
+            cy - clock_h / 2.0,
+            clock_w,
+            clock_h,
+        );
+        ctx.scene
+            .fill_rounded_rect(clock, clock_h / 2.0, theme.colors.shade.scale_alpha(1.4));
+        let time_size = (clock_h * 0.78).clamp(7.0, 10.0);
+        if clock_w > 34.0 {
+            ctx.label_center(
+                clock.center().x,
+                clock.center().y,
+                "12:30",
+                time_size,
+                weight::MEDIUM,
+                theme.colors.text,
+            );
+        }
+        let tray_right = bar.right() - thickness * 0.5;
+        if app.panel.tray.labels() {
+            for index in 0..2 {
+                let x = tray_right - index as f64 * (thickness * 1.55);
+                if x - 16.0 < clock.right() + 4.0 {
+                    break;
+                }
+                ctx.scene.fill_circle(
+                    Point::new(x, cy),
+                    dot * 0.65,
+                    theme.colors.text.scale_alpha(0.8),
+                );
+                ctx.scene.fill_rounded_rect(
+                    Rect::from_xywh(x - 15.0, cy - 1.5, 10.0, 3.0),
+                    1.5,
+                    theme.colors.dim_text.scale_alpha(0.65),
+                );
+            }
+        } else {
+            for index in 0..3 {
+                let x = tray_right - index as f64 * (thickness * 0.55);
+                ctx.scene.fill_circle(
+                    Point::new(x, cy),
+                    dot * 0.65,
+                    theme.colors.dim_text.scale_alpha(0.8),
+                );
+            }
+        }
+    } else {
+        let cx = bar.center().x;
+        let dot = (thickness * 0.16).clamp(2.2, 3.2);
+        ctx.scene.fill_circle(
+            Point::new(cx, bar.y() + thickness * 0.55),
+            dot,
+            theme.colors.accent,
+        );
+        for index in 0..3 {
+            let y = bar.y() + thickness * 1.15 + index as f64 * (thickness * 0.55);
+            if y > bar.bottom() - thickness * 0.4 {
+                break;
+            }
+            ctx.scene.fill_circle(
+                Point::new(cx, y),
+                dot * 0.65,
+                theme.colors.dim_text.scale_alpha(0.8),
+            );
+        }
+        ctx.scene.fill_circle(
+            Point::new(cx, bar.bottom() - thickness * 0.55),
+            dot * 0.75,
+            theme.colors.text.scale_alpha(0.75),
+        );
+    }
+}
+
 /// Prostokąty okna.
 pub struct Layout {
     pub header: Rect,
     pub sidebar: Rect,
     /// Pole wyszukiwania stron u góry sidebara.
     pub search: Rect,
+    /// Wiersz konta użytkownika pod wyszukiwarką.
+    pub account: Rect,
     pub nav: Rect,
     pub content: Rect,
-    pub title: Rect,
     pub viewport: Rect,
 }
 
 pub fn layout(size: Size, theme: &Theme) -> Layout {
-    let header = Rect::from_xywh(0.0, 0.0, size.width, theme.metrics.headerbar.height);
-    let sidebar_w = SIDEBAR_W.min((size.width * 0.32).max(200.0));
+    // Ta sama wysokość belki co w pozostałych aplikacjach libLuny (token motywu).
+    let header_h = theme.metrics.headerbar.height;
+    let header = Rect::from_xywh(0.0, 0.0, size.width, header_h);
+    let sidebar_w = SIDEBAR_W.min((size.width * 0.34).max(220.0));
     let sidebar = Rect::from_xywh(
         0.0,
         header.bottom(),
         sidebar_w,
-        (size.height - header.height()).max(0.0),
+        (size.height - header_h).max(0.0),
     );
-    let pad = 8.0;
+    let pad = 12.0;
     let search = Rect::from_xywh(
         sidebar.x() + pad,
-        sidebar.y() + pad,
+        sidebar.y() + 10.0,
         (sidebar.width() - 2.0 * pad).max(0.0),
-        32.0,
+        SEARCH_H,
     );
-    let nav_top = search.bottom() + 6.0;
+    let account = Rect::from_xywh(
+        sidebar.x() + pad * 0.5,
+        search.bottom() + 12.0,
+        (sidebar.width() - pad).max(0.0),
+        ACCOUNT_H,
+    );
+    let nav_top = account.bottom() + 10.0;
     let nav = Rect::from_xywh(
-        sidebar.x() + pad,
+        sidebar.x() + pad * 0.5,
         nav_top,
-        (sidebar.width() - 2.0 * pad).max(0.0),
-        (sidebar.bottom() - 40.0 - nav_top).max(0.0),
+        (sidebar.width() - pad).max(0.0),
+        (sidebar.bottom() - 16.0 - nav_top).max(0.0),
     );
     let content = Rect::from_xywh(
         sidebar.right(),
         header.bottom(),
         (size.width - sidebar.width()).max(0.0),
-        (size.height - header.height()).max(0.0),
+        (size.height - header_h).max(0.0),
     );
-    let pad = 32.0_f64.min((content.width() * 0.08).max(16.0));
-    let title = Rect::from_xywh(
-        content.x() + pad,
-        content.y() + 8.0,
-        (content.width() - 2.0 * pad).max(0.0),
-        28.0,
-    );
+    // Treść bez dużego nagłówka strony — karty zaczynają się od razu pod belką.
+    let pad_x = 24.0_f64.min((content.width() * 0.045).max(14.0));
+    let pad_top = 14.0;
+    let pad_bottom = 16.0;
     let viewport = Rect::from_xywh(
-        title.x(),
-        title.bottom() + 8.0,
-        title.width(),
-        (content.bottom() - 24.0 - (title.bottom() + 8.0)).max(0.0),
+        content.x() + pad_x,
+        content.y() + pad_top,
+        (content.width() - 2.0 * pad_x).max(0.0),
+        (content.height() - pad_top - pad_bottom).max(0.0),
     );
     Layout {
         header,
         sidebar,
         search,
+        account,
         nav,
         content,
-        title,
         viewport,
     }
 }
@@ -557,29 +3224,48 @@ fn reveal_nav(app: &mut SettingsApp, lay: &Layout, theme: &Theme) {
     }
 }
 
-/// Prostokąt przycisku „Info” w nagłówku (na lewo od kontrolek okna).
-fn info_button_rect(lay: &Layout, theme: &Theme) -> Rect {
-    let content = HeaderBar::new()
-        .controls(ControlsSide::Right)
+/// Identyfikatory akcji paska narzędzi.
+const TOOLBAR_SEARCH: usize = 0;
+const TOOLBAR_INFO: usize = 1;
+
+/// Pasek narzędzi nad treścią (widget libLuny): pigułka tytułu, „wstecz”, wyszukiwarka, Info.
+fn settings_toolbar(app: &SettingsApp) -> Toolbar {
+    Toolbar::new()
+        .title(app.tr(app.page.title_key()))
+        .icon(app.page.icon())
+        .back(parent_page(app.page).is_some())
+        .action(
+            ToolbarAction::new(TOOLBAR_SEARCH, IconName::Search).active(app.nav_query.is_focused()),
+        )
+        .action(
+            ToolbarAction::new(TOOLBAR_INFO, IconName::Info)
+                .filled(true)
+                .active(app.info_sheet.is_open()),
+        )
+}
+
+/// Obszar paska narzędzi: część nagłówka po stronie treści, do miejsca przed
+/// standardowymi kontrolkami okna.
+fn toolbar_rect(lay: &Layout, theme: &Theme) -> Rect {
+    let content = settings_header_bar()
         .controls_layout(lay.header, theme)
         .content;
-    let size = theme
-        .metrics
-        .headerbar
-        .control
-        .min((lay.header.height() - 8.0).max(20.0));
+    let right = content.right().min(lay.header.right());
     Rect::from_xywh(
-        (content.right() - size - 4.0).max(content.x()),
-        lay.header.center().y - size / 2.0,
-        size,
-        size,
+        lay.content.x(),
+        lay.header.y(),
+        (right - lay.content.x()).max(0.0),
+        lay.header.height(),
     )
 }
 
-/// Prostokąt przycisku „wstecz” po lewej stronie nagłówka podstrony.
-fn back_button_rect(lay: &Layout) -> Rect {
-    let size = 28.0;
-    Rect::from_xywh(lay.title.x(), lay.title.center().y - size / 2.0, size, size)
+fn toolbar_layout(
+    toolbar: &Toolbar,
+    lay: &Layout,
+    theme: &Theme,
+    text: &dyn TextLayout,
+) -> ToolbarLayout {
+    toolbar.layout(toolbar_rect(lay, theme), theme, text)
 }
 
 /// Rysuje całą klatkę.
@@ -595,74 +3281,123 @@ pub fn paint(
 
     ctx.scene
         .fill_rect(Rect::from_size(size), theme.colors.window_bg);
-    // Sidebar.
-    ctx.scene.fill_rect(lay.sidebar, theme.colors.headerbar_bg);
+    // Motywy z `effects.glass` (np. Aurora) dostają miękkie plamy tła pod półprzezroczystymi kartami.
+    if theme.glass > 0.01 {
+        paint_glass_backdrop(&mut ctx, Rect::from_size(size));
+    }
+
+    // Nagłówek okna — zunifikowany z ciałem okna (macOS-like). Rysujemy go jako pierwszy,
+    // żeby panel boczny mógł sięgać górnej krawędzi okna bez poziomej „szczeliny”.
+    let header_bar = settings_header_bar();
+    header_bar.paint(&mut ctx, lay.header, app.hover_control);
+
+    // Sidebar: lekko przytłumione tło (subtelna „vibrancy” zamiast ostrego podziału),
+    // pełna wysokość okna — jego górny fragment zastępuje tło nagłówka po lewej.
+    let sidebar_bg = if theme.glass > 0.01 {
+        theme.colors.sidebar_bg
+    } else {
+        theme.colors.sidebar_bg.lerp(theme.colors.window_bg, 0.28)
+    };
     ctx.scene.fill_rect(
-        Rect::from_xywh(
-            lay.sidebar.right() - 1.0,
-            lay.sidebar.y(),
-            1.0,
-            lay.sidebar.height(),
-        ),
-        theme.colors.border,
+        Rect::from_xywh(lay.sidebar.x(), 0.0, lay.sidebar.width(), size.height),
+        sidebar_bg,
     );
-    // Wyszukiwarka stron (filtr listy w sidebarze).
+    ctx.scene.fill_rect(
+        Rect::from_xywh(lay.sidebar.right() - 1.0, 0.0, 1.0, size.height),
+        theme.colors.border.scale_alpha(0.8),
+    );
     let mut search = app.nav_query.clone();
     search.set_hover_clear(
         app.pointer
             .is_some_and(|p| app.nav_query.clear_at(lay.search, theme, p)),
     );
     search.paint(&mut ctx, lay.search);
+
+    // Konto użytkownika (klik prowadzi do strony Użytkownicy).
+    if app.pointer.is_some_and(|p| lay.account.contains(p)) {
+        ctx.scene
+            .fill_rounded_rect(lay.account, theme.radius.medium, theme.colors.shade);
+    }
+    let avatar_side = 36.0;
+    let avatar_rect = Rect::from_xywh(
+        lay.account.x() + 6.0,
+        lay.account.center().y - avatar_side / 2.0,
+        avatar_side,
+        avatar_side,
+    );
+    let initials = app
+        .user
+        .chars()
+        .next()
+        .map(|ch| ch.to_uppercase().collect::<String>())
+        .unwrap_or_else(|| "?".to_owned());
+    paint_avatar_control(&mut ctx, avatar_rect, app.avatar.as_ref(), &initials, theme);
+    let account_text_x = avatar_rect.right() + 12.0;
     ctx.label_left(
-        lay.sidebar.x() + 16.0,
-        lay.sidebar.bottom() - 14.0,
-        &format!(
-            "Luna {} — {}",
-            libluna_core::VERSION,
-            libluna_core::CODENAME
-        ),
+        account_text_x,
+        lay.account.center().y - 9.0,
+        &app.user,
+        theme.typography.body.size,
+        weight::MEDIUM,
+        theme.colors.text,
+    );
+    ctx.label_left(
+        account_text_x,
+        lay.account.center().y + 10.0,
+        &app.tr("User account"),
         theme.typography.caption.size,
         weight::NORMAL,
         theme.colors.dim_text,
     );
-
-    // Nagłówek okna (kontrolki po prawej).
-    HeaderBar::new()
-        .title(app.title.clone())
-        .title_align(TitleAlign::Start)
-        .controls(ControlsSide::Right)
-        .paint(&mut ctx, lay.header, app.hover_control);
-
-    // Przejrzysty dostęp do technicznych informacji bieżącej strony.
-    let info_rect = info_button_rect(&lay, theme);
-    let info_bg = if app.info_sheet.is_open() {
-        theme.colors.accent.scale_alpha(0.24)
-    } else if app.info_hover {
-        theme.colors.shade
-    } else {
-        theme.colors.shade.scale_alpha(0.65)
-    };
-    ctx.scene
-        .fill_rounded_rect(info_rect, theme.radius.small, info_bg);
-    let info_color = if app.info_sheet.is_open() {
-        theme.colors.accent
-    } else {
-        theme.colors.text
-    };
-    let icon_size = (info_rect.width() * 0.72).round();
-    // Przycisk w nagłówku jest częścią paska okna — rysujemy go monochromatycznie
-    // jak kontrolki okna, a nie pastelową ikoną „Info”.
+    let account_chevron = Rect::from_xywh(
+        lay.account.right() - 24.0,
+        lay.account.center().y - 7.0,
+        14.0,
+        14.0,
+    );
     paint_icon_themed(
         &mut ctx,
-        IconName::Info,
-        Rect::from_xywh(
-            info_rect.center().x - icon_size / 2.0,
-            info_rect.center().y - icon_size / 2.0,
-            icon_size,
-            icon_size,
-        ),
-        info_color,
+        IconName::ChevronRight,
+        account_chevron,
+        theme.colors.dim_text,
         IconTheme::Monochrome,
+    );
+
+    // Pasek narzędzi nad treścią: pigułka z tytułem zakładki, wyszukiwarka, info
+    // i standardowe kontrolki okna libLuny.
+    let header_layout = header_bar.controls_layout(lay.header, theme);
+    let toolbar = settings_toolbar(app);
+    toolbar.paint(
+        &mut ctx,
+        toolbar_rect(&lay, theme),
+        ToolbarState::pointer(app.pointer),
+    );
+
+    let title_left = header_layout.content.x() + 8.0;
+    let title_right = (lay.sidebar.right() - 12.0).max(title_left);
+    let title_size = theme.typography.body.size;
+    let title = fit_text(
+        &app.title,
+        (title_right - title_left - 24.0).max(0.0),
+        title_size,
+        weight::MEDIUM,
+        ctx.text,
+    );
+    let moon = Rect::from_xywh(title_left, lay.header.center().y - 8.0, 16.0, 16.0);
+    paint_icon_themed(
+        &mut ctx,
+        IconName::Moon,
+        moon,
+        theme.colors.accent,
+        IconTheme::Monochrome,
+    );
+    ctx.label_left(
+        moon.right() + 8.0,
+        lay.header.center().y,
+        &title,
+        title_size,
+        weight::MEDIUM,
+        theme.colors.text,
     );
 
     // Nawigacja.
@@ -689,21 +3424,10 @@ pub fn paint(
         );
     }
 
-    // Podstrony zachowują przycisk powrotu; tytuł strony jest już widoczny
-    // w nagłówku okna i nawigacji, więc nie powtarzamy go nad ustawieniami.
-    if parent_page(app.page).is_some() {
-        let back = back_button_rect(&lay);
-        if app.back_hover {
-            ctx.scene
-                .fill_rounded_rect(back, theme.radius.small, theme.colors.shade);
-        }
-        let chevron = Rect::from_xywh(back.center().x - 7.0, back.center().y - 7.0, 14.0, 14.0);
-        paint_icon(&mut ctx, IconName::ChevronLeft, chevron, theme.colors.text);
-    }
-
     // Zawartość strony albo wyniki globalnego wyszukiwania.
     let groups = pages::display_groups(app);
-    let page = preferences_page(&groups);
+    let heights = row_heights(&groups, theme);
+    let page = preferences_page(&groups, &heights);
     let row_h = row_height(theme);
     let viewport = content_viewport(app, lay.viewport);
     let mut scroll = app.scroll;
@@ -717,27 +3441,73 @@ pub fn paint(
         scroll.content_height().max(viewport.height()),
     );
 
-    if let Some(hero) = displays_hero_rect(app, lay.viewport) {
+    if let Some(hero) = desktop_hero_rect(app, lay.viewport) {
+        paint_desktop_hero(app, &mut ctx, hero, text);
+    } else if let Some(hero) = displays_hero_rect(app, lay.viewport) {
         paint_displays_hero(app, &mut ctx, hero);
+    } else if let Some(hero) = sound_hero_rect(app, lay.viewport) {
+        paint_sound_hero(app, &mut ctx, hero);
+    } else if let Some(hero) = network_hero_rect(app, lay.viewport) {
+        paint_network_hero(app, &mut ctx, hero);
+    } else if let Some(hero) = bluetooth_hero_rect(app, lay.viewport) {
+        paint_bluetooth_hero(app, &mut ctx, hero);
+    } else if let Some(hero) = input_hero_rect(app, lay.viewport) {
+        paint_input_hero(app, &mut ctx, hero);
+    } else if let Some(hero) = workspaces_hero_rect(app, lay.viewport) {
+        paint_workspaces_hero(app, &mut ctx, hero);
+    } else if let Some(hero) = login_hero_rect(app, lay.viewport) {
+        paint_login_hero(app, &mut ctx, hero);
+    } else if let Some(hero) = lock_hero_rect(app, lay.viewport) {
+        paint_lock_hero(app, &mut ctx, hero);
+    } else if let Some(hero) = default_apps_hero_rect(app, lay.viewport) {
+        paint_default_apps_hero(app, &mut ctx, hero);
+    } else if let Some(hero) = shortcuts_hero_rect(app, lay.viewport) {
+        paint_shortcuts_hero(app, &mut ctx, hero);
+    } else if let Some(hero) = users_hero_rect(app, lay.viewport) {
+        paint_users_hero(app, &mut ctx, hero);
+    } else if let Some(hero) = storage_hero_rect(app, lay.viewport) {
+        paint_storage_hero(app, &mut ctx, hero);
+    } else if let Some(hero) = notifications_hero_rect(app, lay.viewport) {
+        paint_notifications_hero(app, &mut ctx, hero);
+    } else if let Some(hero) = security_hero_rect(app, lay.viewport) {
+        paint_security_hero(app, &mut ctx, hero);
+    } else if let Some(hero) = language_hero_rect(app, lay.viewport) {
+        paint_language_hero(app, &mut ctx, hero);
+    } else if let Some(hero) = accessibility_hero_rect(app, lay.viewport) {
+        paint_accessibility_hero(app, &mut ctx, hero);
+    } else if let Some(hero) = power_hero_rect(app, lay.viewport) {
+        paint_power_hero(app, &mut ctx, hero);
+    } else if let Some(hero) = printers_hero_rect(app, lay.viewport) {
+        paint_printers_hero(app, &mut ctx, hero);
+    } else if let Some(hero) = system_hero_rect(app, lay.viewport) {
+        paint_system_hero(app, &mut ctx, hero);
+    } else if let Some(hero) = about_hero_rect(app, lay.viewport) {
+        paint_about_hero(app, &mut ctx, hero);
     }
 
     ctx.scene.push_clip(viewport);
     let contents = page.paint(&mut ctx, area, row_h);
-    for (group, content) in groups.iter().zip(contents.iter()) {
+    for (group_index, (group, content)) in groups.iter().zip(contents.iter()).enumerate() {
+        let group_heights = heights.get(group_index).map(Vec::as_slice).unwrap_or(&[]);
+        let rects = PreferencesGroup::row_rects(*content, group_heights);
         for (index, row) in group.rows.iter().enumerate() {
-            let rect = PreferencesGroup::row_rect(*content, index, row_h);
-            paint_row(
-                &mut ctx,
-                row,
-                rect,
-                index + 1 == group.rows.len(),
-                app.icons.theme,
-                app.pointer,
-            );
+            if let Some(rect) = rects.get(index) {
+                paint_row(
+                    &mut ctx,
+                    row,
+                    *rect,
+                    index + 1 == group.rows.len(),
+                    app.icons.theme,
+                    app.pointer,
+                );
+            }
         }
     }
     ctx.scene.pop_clip();
-    scroll.paint_scrollbar(&mut ctx, viewport);
+    scroll.paint_scrollbar(
+        &mut ctx,
+        edge_scrollbar_viewport(viewport, Rect::from_size(size), theme),
+    );
 
     if app.info_sheet.is_open() || app.info_sheet.progress() > 0.001 {
         app.info_sheet.paint(&mut ctx, size);
@@ -773,10 +3543,13 @@ pub fn paint(
     app.status.paint(&mut ctx, size);
 }
 
-fn preferences_page(groups: &[Group]) -> PreferencesPage {
+fn preferences_page(groups: &[Group], heights: &[Vec<f64>]) -> PreferencesPage {
     let mut page = PreferencesPage::new();
-    for group in groups {
-        page = page.add(PreferencesGroup::new(group.title.clone()), group.rows.len());
+    for (group, heights) in groups.iter().zip(heights.iter()) {
+        page = page.add_sized(
+            PreferencesGroup::new(group.title.clone()),
+            heights.iter().copied(),
+        );
     }
     page
 }
@@ -790,7 +3563,12 @@ fn row_is_clickable(row: &pages::Row) -> bool {
         | Control::Switch(_)
         | Control::Check(_)
         | Control::Wallpaper { .. }
-        | Control::Avatar { .. } => true,
+        | Control::WallpaperGallery { .. }
+        | Control::PanelPosition { .. }
+        | Control::PanelLook { .. }
+        | Control::Avatar { .. }
+        | Control::Chevron
+        | Control::ThemePreview { .. } => true,
         _ => false,
     }
 }
@@ -807,6 +3585,41 @@ fn dialog_button(
     button
 }
 
+/// Szerokość elementu wiodącego (kafelek ikony / glif) w wierszu.
+const LEADING_W: f64 = 48.0;
+const LEADING_TILE: f64 = 38.0;
+
+/// Rysuje kafelek ikony albo glif („Aa”, „{}”) po lewej stronie wiersza.
+fn paint_leading(ctx: &mut PaintCtx, leading: &RowLeading, rect: Rect, theme: &Theme) {
+    let tile = Rect::from_xywh(
+        rect.x() + theme.metrics.row.pad_x,
+        rect.center().y - LEADING_TILE / 2.0,
+        LEADING_TILE,
+        LEADING_TILE,
+    );
+    match leading {
+        RowLeading::Icon(icon) => {
+            IconTile::new(*icon)
+                .style(IconTileStyle::Neutral)
+                .icon_ratio(0.56)
+                .paint(ctx, tile);
+        }
+        RowLeading::Text(text) => {
+            ctx.scene
+                .fill_rounded_rect(tile, theme.radius.medium, theme.colors.shade);
+            let size = (theme.typography.body.size * 1.05).clamp(14.0, 20.0);
+            ctx.label_center(
+                tile.center().x,
+                tile.center().y,
+                text,
+                size,
+                weight::MEDIUM,
+                theme.colors.text,
+            );
+        }
+    }
+}
+
 fn paint_row(
     ctx: &mut PaintCtx,
     row: &pages::Row,
@@ -820,28 +3633,39 @@ fn paint_row(
     if hovered && row_is_clickable(row) {
         let highlight = Rect::from_xywh(
             rect.x() + 6.0,
-            rect.y() + 2.0,
+            rect.y() + 3.0,
             (rect.width() - 12.0).max(0.0),
-            (rect.height() - 4.0).max(0.0),
+            (rect.height() - 6.0).max(0.0),
         );
         ctx.scene
-            .fill_rounded_rect(highlight, theme.radius.small, hover_fill(&theme));
+            .fill_rounded_rect(highlight, theme.radius.medium, hover_fill(&theme));
     }
+    let leading_w = if let Some(leading) = &row.leading {
+        paint_leading(ctx, leading, rect, &theme);
+        LEADING_W
+    } else {
+        0.0
+    };
+    // Subtelny podział wierszy; przy ikonie wiodącej linia zaczyna się pod tekstem
+    // (jak w nowoczesnych listach ustawień), a nie pod ikoną.
     if !last {
+        let pad = theme.metrics.group.pad_x + 4.0;
+        let start = rect.x() + pad + leading_w;
         ctx.scene.fill_rect(
             Rect::from_xywh(
-                rect.x() + theme.metrics.group.pad_x,
+                start,
                 rect.bottom() - 1.0,
-                (rect.width() - 2.0 * theme.metrics.group.pad_x).max(0.0),
+                (rect.right() - pad - start).max(0.0),
                 1.0,
             ),
-            theme.colors.border.scale_alpha(0.55),
+            theme.colors.border.scale_alpha(0.42),
         );
     }
 
-    let width = control_width(&row.control, &theme, ctx.text);
+    let width = control_width(&row.control, rect.width(), &theme, ctx.text);
     let text_w =
-        (rect.width() - 2.0 * theme.metrics.row.pad_x - width - theme.metrics.row.gap).max(0.0);
+        (rect.width() - 2.0 * theme.metrics.row.pad_x - leading_w - width - theme.metrics.row.gap)
+            .max(0.0);
     let title = fit_text(
         &row.title,
         text_w,
@@ -858,15 +3682,29 @@ fn paint_row(
             ctx.text,
         )
     });
-    let mut action_row = ActionRow::new(title);
+    let mut action_row = ActionRow::new(title).leading(leading_w);
     if let Some(subtitle) = subtitle {
         action_row = action_row.subtitle(subtitle);
     }
     let suffix = action_row.paint(ctx, rect, width);
-    let control = control_rect(&row.control, rect, &theme, ctx.text);
+    let control = control_rect_for(&row.control, rect, &theme, ctx.text, width);
     let control_hovered = pointer.is_some_and(|p| control.contains(p));
     match &row.control {
         Control::None => {}
+        Control::Chevron => {
+            let chevron = Rect::from_xywh(suffix.right() - 16.0, rect.center().y - 8.0, 16.0, 16.0);
+            paint_icon_themed(
+                ctx,
+                IconName::ChevronRight,
+                chevron,
+                if hovered || control_hovered {
+                    theme.colors.text
+                } else {
+                    theme.colors.dim_text
+                },
+                IconTheme::Monochrome,
+            );
+        }
         Control::Value(value) => ctx.label_right(
             suffix.right(),
             rect.center().y,
@@ -902,36 +3740,36 @@ fn paint_row(
             switcher.paint(ctx, control);
         }
         Control::Accents { selected, .. } => {
-            for (index, swatch) in accent_rects(control, &theme).iter().enumerate() {
-                ctx.scene.fill_rounded_rect(
-                    *swatch,
-                    swatch.width() / 2.0,
-                    libluna_core::Accent::ALL[index].color(),
+            let mut swatches =
+                ColorSwatches::new(libluna_core::Accent::ALL.iter().map(|a| a.color()))
+                    .dot(24.0)
+                    .gap(12.0)
+                    .selected(Some(*selected));
+            swatches.set_hovered(pointer.and_then(|p| swatches.index_at(control, p)));
+            swatches.paint(ctx, control);
+        }
+        Control::ThemeCards {
+            options, selected, ..
+        } => {
+            let n = options.len().max(1) as f64;
+            let gap = 12.0;
+            let tile_w = ((control.width() - gap * (n - 1.0)) / n).max(48.0);
+            for (index, option) in options.iter().enumerate() {
+                let tile_rect = Rect::from_xywh(
+                    control.x() + index as f64 * (tile_w + gap),
+                    control.y(),
+                    tile_w,
+                    control.height(),
                 );
-                if pointer.is_some_and(|p| swatch.contains(p)) {
-                    let ring = Rect::from_xywh(
-                        swatch.x() - 2.0,
-                        swatch.y() - 2.0,
-                        swatch.width() + 4.0,
-                        swatch.height() + 4.0,
-                    );
-                    ctx.scene.stroke_rounded_rect(
-                        ring,
-                        ring.width() / 2.0,
-                        2.0,
-                        theme.colors.text.scale_alpha(0.55),
-                    );
-                }
-                if index == *selected {
-                    let ring = Rect::from_xywh(
-                        swatch.x() - 2.0,
-                        swatch.y() - 2.0,
-                        swatch.width() + 4.0,
-                        swatch.height() + 4.0,
-                    );
-                    ctx.scene
-                        .stroke_rounded_rect(ring, ring.width() / 2.0, 2.0, theme.colors.text);
-                }
+                let preview = match index {
+                    0 => AppearancePreview::Light,
+                    1 => AppearancePreview::Dark,
+                    _ => AppearancePreview::System,
+                };
+                let mut tile =
+                    AppearanceTile::new(preview, option.clone()).selected(index == *selected);
+                tile.set_hovered(pointer.is_some_and(|p| tile_rect.contains(p)));
+                tile.paint(ctx, tile_rect);
             }
         }
         Control::Check(checked) => {
@@ -981,8 +3819,38 @@ fn paint_row(
                 }
             }
         }
-        Control::ThemePreview { accent, icons } => {
-            paint_theme_preview(ctx, control, *accent, icons, &theme, icon_theme);
+        Control::ThemePreview { accent, icons, on } => {
+            let (sw_w, sw_h) = Switch::new(*on).size(&theme);
+            let switch_rect = Rect::from_xywh(
+                control.right() - sw_w,
+                control.center().y - sw_h / 2.0,
+                sw_w,
+                sw_h,
+            );
+            let preview_rect = Rect::from_xywh(
+                control.x(),
+                control.center().y - 28.0,
+                (control.width() - sw_w - 14.0).max(24.0),
+                56.0,
+            );
+            if *on {
+                paint_theme_preview(ctx, preview_rect, *accent, icons, &theme, icon_theme);
+            } else {
+                ctx.scene.fill_rounded_rect(
+                    preview_rect,
+                    theme.radius.medium,
+                    theme.colors.shade.scale_alpha(0.7),
+                );
+                ctx.scene.stroke_rounded_rect(
+                    preview_rect,
+                    theme.radius.medium,
+                    1.0,
+                    theme.colors.border.scale_alpha(0.6),
+                );
+            }
+            let mut switch = Switch::new(*on);
+            switch.set_hovered(pointer.is_some_and(|p| switch_rect.contains(p)));
+            switch.paint(ctx, switch_rect);
         }
         Control::Wallpaper { path, selected } => {
             paint_wallpaper_control(ctx, control, path, *selected, &theme);
@@ -994,6 +3862,19 @@ fn paint_row(
                     theme.colors.text.scale_alpha(0.55),
                 );
             }
+        }
+        Control::WallpaperGallery { tiles } => {
+            paint_wallpaper_gallery(ctx, control, tiles, pointer, &theme);
+        }
+        Control::PanelPosition {
+            options, selected, ..
+        } => {
+            paint_panel_position_cards(ctx, control, options, *selected, pointer, &theme);
+        }
+        Control::PanelLook {
+            options, selected, ..
+        } => {
+            paint_panel_look_cards(ctx, control, options, *selected, pointer, &theme);
         }
         Control::Avatar { image, initials } => {
             paint_avatar_control(ctx, control, image.as_ref(), initials, &theme);
@@ -1032,6 +3913,247 @@ fn paint_row(
                 button.paint(ctx, rect);
             }
         }
+        Control::Equalizer { bands, active } => {
+            paint_equalizer(ctx, control, bands, *active, pointer, &theme);
+        }
+    }
+}
+
+/// Obszar wykresu korektora (bez pasków wartości i podpisów pasm).
+fn eq_plot_rect(rect: Rect) -> Rect {
+    let pad_x = 10.0;
+    let pad_top = 24.0;
+    let pad_bottom = 22.0;
+    Rect::from_xywh(
+        rect.x() + pad_x,
+        rect.y() + pad_top,
+        (rect.width() - 2.0 * pad_x).max(1.0),
+        (rect.height() - pad_top - pad_bottom).max(20.0),
+    )
+}
+
+/// Równe kolumny pasm korektora.
+fn eq_band_rects(area: Rect, count: usize) -> Vec<Rect> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let gap = 6.0;
+    let width = ((area.width() - gap * (count - 1) as f64) / count as f64).max(6.0);
+    (0..count)
+        .map(|index| {
+            Rect::from_xywh(
+                area.x() + index as f64 * (width + gap),
+                area.y(),
+                width,
+                area.height(),
+            )
+        })
+        .collect()
+}
+
+/// Indeks pasma pod wskazaniem x — najbliższa kolumna w obrębie korektora.
+///
+/// Trafienie obejmuje cały obszar kontrolki (także odstępy między paskami i
+/// wewnętrzne marginesy), żeby podświetlenie nie "gubiło się" między kolumnami.
+fn eq_band_index_at(rect: Rect, x: f64) -> Option<usize> {
+    if x < rect.x() - 3.0 || x > rect.right() + 3.0 {
+        return None;
+    }
+    let cols = eq_band_rects(eq_plot_rect(rect), BANDS);
+    cols.iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| {
+            (x - a.center().x)
+                .abs()
+                .partial_cmp(&(x - b.center().x).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map(|(index, _)| index)
+}
+
+/// Pasmo podświetlane pod kursorem (gdy kursor jest nad kontrolką korektora).
+fn eq_hover_band(rect: Rect, pointer: Option<Point>) -> Option<usize> {
+    let p = pointer?;
+    rect.contains(p)
+        .then(|| eq_band_index_at(rect, p.x))
+        .flatten()
+}
+
+/// Wzmocnienie (dB) odpowiadające pozycji y wewnątrz korektora.
+fn eq_band_db_at(rect: Rect, y: f64) -> i8 {
+    let plot = eq_plot_rect(rect);
+    let rel = ((y - plot.y()) / plot.height().max(1.0)).clamp(0.0, 1.0);
+    ((0.5 - rel) * 2.0 * MAX_GAIN_DB as f64).round() as i8
+}
+
+/// Trafienie w pasek: indeks pasma i wzmocnienie.
+fn eq_band_at(rect: Rect, p: Point) -> Option<(usize, i8)> {
+    if !rect.contains(p) {
+        return None;
+    }
+    let index = eq_band_index_at(rect, p.x)?;
+    Some((index, eq_band_db_at(rect, p.y)))
+}
+
+fn eq_band_short_label(label: &str) -> String {
+    if let Some(rest) = label.strip_suffix(" kHz") {
+        format!("{rest}k")
+    } else if let Some(rest) = label.strip_suffix(" Hz") {
+        rest.to_owned()
+    } else {
+        label.to_owned()
+    }
+}
+
+/// Konsolowy korektor: dziesięć pionowych pasków z osią 0 dB i podpisami pasm.
+fn paint_equalizer(
+    ctx: &mut PaintCtx,
+    rect: Rect,
+    bands: &[f32; BANDS],
+    active: Option<usize>,
+    pointer: Option<Point>,
+    theme: &Theme,
+) {
+    paint_hero_visual_card(ctx, rect, theme);
+    let plot = eq_plot_rect(rect);
+    let cols = eq_band_rects(plot, BANDS);
+    let zero_y = plot.center().y;
+    let caption = theme.typography.caption.size;
+    let label_size = (caption * 0.92).max(9.0);
+
+    for (fraction, strong) in [
+        (0.0, false),
+        (0.25, false),
+        (0.5, true),
+        (0.75, false),
+        (1.0, false),
+    ] {
+        let y = plot.y() + plot.height() * fraction;
+        let thickness = if strong { 2.0 } else { 1.0 };
+        ctx.scene.fill_rect(
+            Rect::from_xywh(plot.x(), y - thickness / 2.0, plot.width(), thickness),
+            if strong {
+                theme.colors.dim_text.scale_alpha(0.5)
+            } else {
+                theme.colors.border.scale_alpha(0.4)
+            },
+        );
+    }
+
+    let hovered = eq_hover_band(rect, pointer);
+    let pointer_y = pointer
+        .filter(|p| rect.contains(*p))
+        .map(|p| p.y.clamp(plot.y(), plot.bottom()));
+
+    for (index, col) in cols.iter().enumerate() {
+        let gain = bands
+            .get(index)
+            .copied()
+            .unwrap_or(0.0)
+            .clamp(-MAX_GAIN_DB, MAX_GAIN_DB) as f64;
+        let highlight = active == Some(index) || hovered == Some(index);
+        if highlight {
+            // Wyraźny, tani pasek kolumny pod kursorem — wcześniej widoczna
+            // była tylko subtelna poświata, którą łatwo było przeoczyć.
+            let column = Rect::from_xywh(
+                col.x() - 1.0,
+                plot.y() - 4.0,
+                col.width() + 2.0,
+                plot.height() + 8.0,
+            );
+            ctx.scene.fill_rounded_rect(
+                column,
+                theme.radius.small,
+                theme
+                    .colors
+                    .accent
+                    .scale_alpha(if active == Some(index) { 0.18 } else { 0.11 }),
+            );
+            paint_soft_glow(
+                ctx,
+                Point::new(col.center().x, zero_y),
+                col.width() * 0.95,
+                theme.colors.accent,
+                0.12,
+            );
+        }
+        let track_w = (col.width() * 0.42).clamp(8.0, 16.0);
+        let track = Rect::from_xywh(
+            col.center().x - track_w / 2.0,
+            plot.y(),
+            track_w,
+            plot.height(),
+        );
+        ctx.scene.fill_rounded_rect(
+            track,
+            track_w / 2.0,
+            theme
+                .colors
+                .shade
+                .scale_alpha(if highlight { 1.4 } else { 1.0 }),
+        );
+
+        let gain_y = zero_y - (gain / MAX_GAIN_DB as f64) * (plot.height() / 2.0);
+        let top = gain_y.min(zero_y);
+        let height = (gain_y - zero_y).abs();
+        if height > 0.5 {
+            ctx.scene.fill_rounded_rect(
+                Rect::from_xywh(track.x(), top, track.width(), height),
+                track_w / 2.0,
+                if highlight {
+                    theme.colors.accent
+                } else {
+                    theme.colors.accent.scale_alpha(0.82)
+                },
+            );
+        }
+
+        let knob_w = (col.width() - 4.0).max(12.0);
+        let knob_h = 9.0;
+        let knob = Rect::from_xywh(
+            col.center().x - knob_w / 2.0,
+            gain_y - knob_h / 2.0,
+            knob_w,
+            knob_h,
+        );
+        ctx.scene.fill_rounded_rect(
+            knob,
+            knob_h / 2.0,
+            if highlight {
+                theme.colors.accent
+            } else {
+                theme.colors.text.scale_alpha(0.86)
+            },
+        );
+        if highlight {
+            if let Some(y) = pointer_y {
+                ctx.scene.fill_rect(
+                    Rect::from_xywh(col.x(), y - 0.5, col.width(), 1.0),
+                    theme.colors.accent.scale_alpha(0.65),
+                );
+            }
+            ctx.label_center(
+                col.center().x,
+                rect.y() + 12.0,
+                &format!("{gain:+.0} dB"),
+                label_size,
+                weight::BOLD,
+                theme.colors.accent,
+            );
+        }
+        let label = eq_band_short_label(BAND_LABELS.get(index).copied().unwrap_or(""));
+        ctx.label_center(
+            col.center().x,
+            rect.bottom() - 11.0,
+            &label,
+            label_size,
+            weight::MEDIUM,
+            if highlight {
+                theme.colors.text
+            } else {
+                theme.colors.dim_text
+            },
+        );
     }
 }
 
@@ -1054,7 +4176,7 @@ fn fit_text(text: &str, max_w: f64, size: f64, weight: u16, engine: &dyn TextLay
     out
 }
 
-fn control_width(control: &Control, theme: &Theme, text: &dyn TextLayout) -> f64 {
+fn control_width(control: &Control, row_width: f64, theme: &Theme, text: &dyn TextLayout) -> f64 {
     match control {
         Control::None => 0.0,
         Control::Value(value) => {
@@ -1073,19 +4195,29 @@ fn control_width(control: &Control, theme: &Theme, text: &dyn TextLayout) -> f64
         }
         Control::Accents { .. } => {
             let n = libluna_core::Accent::ALL.len() as f64;
-            n * 20.0 + (n - 1.0) * 8.0
+            n * 24.0 + (n - 1.0) * 12.0
         }
         Control::Check(_) => theme.metrics.check.size,
         Control::Select { value } => Button::new(value.clone())
             .dropdown(true)
             .width(text, theme)
-            .clamp(160.0, 320.0),
+            .clamp(150.0, 260.0),
         Control::IconStrip(icons) => {
             let n = icons.len() as f64;
             n * 20.0 + (n - 1.0).max(0.0) * 8.0
         }
-        Control::ThemePreview { .. } => 248.0,
+        Control::ThemeCards { .. } => {
+            let pad = 2.0 * theme.metrics.row.pad_x + theme.metrics.row.gap;
+            let avail = (row_width - pad).max(240.0);
+            let preferred = (avail * 0.58).clamp(280.0, 540.0);
+            preferred.min((avail - 150.0).max(220.0))
+        }
+        Control::ThemePreview { .. } => 238.0,
+        Control::Chevron => 24.0,
         Control::Wallpaper { .. } => 96.0,
+        Control::WallpaperGallery { .. } => visual_control_width(row_width, theme, 0.62, 560.0),
+        Control::PanelPosition { .. } => visual_control_width(row_width, theme, 0.58, 440.0),
+        Control::PanelLook { .. } => visual_control_width(row_width, theme, 0.58, 360.0),
         Control::Avatar { .. } => 48.0,
         Control::Button { label, .. } => Button::new(label.clone()).width(text, theme),
         Control::Buttons { labels, .. } => {
@@ -1096,6 +4228,7 @@ fn control_width(control: &Control, theme: &Theme, text: &dyn TextLayout) -> f64
                 .sum();
             total + GAP * labels.len().saturating_sub(1) as f64
         }
+        Control::Equalizer { .. } => visual_control_width(row_width, theme, 0.66, 500.0),
     }
 }
 
@@ -1116,8 +4249,13 @@ fn buttons_rects(labels: &[String], area: Rect, theme: &Theme, text: &dyn TextLa
     rects
 }
 
-fn control_rect(control: &Control, rect: Rect, theme: &Theme, text: &dyn TextLayout) -> Rect {
-    let width = control_width(control, theme, text);
+fn control_rect_for(
+    control: &Control,
+    rect: Rect,
+    theme: &Theme,
+    _text: &dyn TextLayout,
+    width: f64,
+) -> Rect {
     let suffix = Rect::from_xywh(
         rect.right() - theme.metrics.row.pad_x - width,
         rect.y(),
@@ -1136,11 +4274,31 @@ fn control_rect(control: &Control, rect: Rect, theme: &Theme, text: &dyn TextLay
             theme.metrics.slider.track_height,
         ),
         Control::Segmented { .. } => {
-            Rect::from_xywh(suffix.x(), suffix.center().y - 14.0, suffix.width(), 28.0)
+            Rect::from_xywh(suffix.x(), suffix.center().y - 15.0, suffix.width(), 30.0)
         }
         Control::Accents { .. } => {
-            let h = 20.0;
+            let h = 36.0;
             Rect::from_xywh(suffix.x(), suffix.center().y - h / 2.0, suffix.width(), h)
+        }
+        Control::ThemeCards { .. } => Rect::from_xywh(
+            suffix.x(),
+            suffix.y() + 18.0,
+            suffix.width(),
+            (suffix.height() - 36.0).max(80.0),
+        ),
+        Control::ThemePreview { .. } => {
+            Rect::from_xywh(suffix.x(), suffix.center().y - 30.0, suffix.width(), 60.0)
+        }
+        Control::WallpaperGallery { .. }
+        | Control::PanelPosition { .. }
+        | Control::PanelLook { .. } => Rect::from_xywh(
+            suffix.x(),
+            suffix.y() + 12.0,
+            suffix.width(),
+            (suffix.height() - 24.0).max(40.0),
+        ),
+        Control::Chevron => {
+            Rect::from_xywh(suffix.right() - 24.0, suffix.center().y - 12.0, 24.0, 24.0)
         }
         Control::Check(_) => {
             let size = theme.metrics.check.size;
@@ -1181,12 +4339,6 @@ fn control_rect(control: &Control, rect: Rect, theme: &Theme, text: &dyn TextLay
             width,
             24.0,
         ),
-        Control::ThemePreview { .. } => Rect::from_xywh(
-            suffix.right() - width,
-            suffix.center().y - 26.0,
-            width,
-            52.0,
-        ),
         Control::Wallpaper { .. } => Rect::from_xywh(
             suffix.right() - width,
             suffix.center().y - 27.0,
@@ -1202,26 +4354,19 @@ fn control_rect(control: &Control, rect: Rect, theme: &Theme, text: &dyn TextLay
                 size,
             )
         }
+        Control::Equalizer { .. } => Rect::from_xywh(
+            suffix.x(),
+            suffix.y() + 12.0,
+            suffix.width(),
+            (suffix.height() - 24.0).max(80.0),
+        ),
         Control::None | Control::Value(_) => suffix,
     }
 }
 
-fn accent_rects(strip: Rect, _theme: &Theme) -> Vec<Rect> {
-    let size = 20.0;
-    let gap = 8.0;
-    let n = libluna_core::Accent::ALL.len();
-    let total = n as f64 * size + (n as f64 - 1.0) * gap;
-    let left = strip.right() - total;
-    (0..n)
-        .map(|i| {
-            Rect::from_xywh(
-                left + i as f64 * (size + gap),
-                strip.center().y - size / 2.0,
-                size,
-                size,
-            )
-        })
-        .collect()
+fn control_rect(control: &Control, rect: Rect, theme: &Theme, text: &dyn TextLayout) -> Rect {
+    let width = control_width(control, rect.width(), theme, text);
+    control_rect_for(control, rect, theme, text, width)
 }
 
 /// Trafienie wiersza strony.
@@ -1239,27 +4384,37 @@ fn row_hits<'a>(
     text: &dyn TextLayout,
     offset: f64,
 ) -> Vec<RowHit<'a>> {
-    let page = preferences_page(groups);
+    let heights = row_heights(groups, theme);
+    let page = preferences_page(groups, &heights);
+    let row_h = row_height(theme);
     let area = Rect::from_xywh(
         viewport.x(),
         viewport.y() - offset,
         viewport.width(),
-        page.content_height(row_height(theme), theme)
-            .max(viewport.height()),
+        page.content_height(row_h, theme).max(viewport.height()),
     );
     let mut out = Vec::new();
-    for (group, group_rect) in groups
+    for (group_index, (group, group_rect)) in groups
         .iter()
-        .zip(page.group_rects(area, row_height(theme), theme))
+        .zip(page.group_rects(area, row_h, theme))
+        .enumerate()
     {
+        let header = if group.title.is_empty() {
+            0.0
+        } else {
+            theme.metrics.group.header
+        };
         let content = Rect::from_xywh(
             group_rect.x(),
-            group_rect.y() + theme.metrics.group.header,
+            group_rect.y() + header,
             group_rect.width(),
-            (group_rect.height() - theme.metrics.group.header).max(0.0),
+            (group_rect.height() - header).max(0.0),
         );
-        for (index, row) in group.rows.iter().enumerate() {
-            let rect = PreferencesGroup::row_rect(content, index, row_height(theme));
+        let rects = PreferencesGroup::row_rects(
+            content,
+            heights.get(group_index).map(Vec::as_slice).unwrap_or(&[]),
+        );
+        for (row, rect) in group.rows.iter().zip(rects) {
             let control = control_rect(&row.control, rect, theme, text);
             out.push(RowHit { row, rect, control });
         }
@@ -1267,7 +4422,6 @@ fn row_hits<'a>(
     out
 }
 
-/// Obsługuje wejście.
 pub fn handle_events(
     app: &mut SettingsApp,
     events: &[Event],
@@ -1276,6 +4430,12 @@ pub fn handle_events(
     text: &dyn TextLayout,
 ) {
     apply_paste(app, events);
+    // Brak zdarzeń (tylko timer/animacja): nic do obsłużenia poza odsłonięciem
+    // wybranej strony w sidebarze. Wcześniej budowaliśmy wtedy całą stronę
+    // ustawień drugi raz w każdej klatce.
+    if events.is_empty() && !app.nav_reveal {
+        return;
+    }
     // Nagrywanie skrótu przechwytuje klawisze przed wszystkim innym.
     if app.shortcut_record.is_some() {
         handle_shortcut_record(app, events);
@@ -1324,13 +4484,29 @@ pub fn handle_events(
         app.nav_reveal = false;
         reveal_nav(app, &lay, theme);
     }
-    let header_bar = HeaderBar::new().controls(ControlsSide::Right);
-    let groups = pages::display_groups(app);
-    let page = preferences_page(&groups);
-    app.scroll.configure(
-        content_viewport(app, lay.viewport),
-        page.content_height(row_height(theme), theme),
-    );
+    let header_bar = settings_header_bar();
+    let toolbar = settings_toolbar(app);
+    let tb = toolbar_layout(&toolbar, &lay, theme, text);
+    let content_vp = content_viewport(app, lay.viewport);
+    let scroll_vp = edge_scrollbar_viewport(content_vp, Rect::from_size(size), theme);
+    // Ruch kursora nie potrzebuje listy grup/wierszy — budujemy ją tylko, gdy
+    // zdarzenie może trafić w treść albo przewinąć listę. Podczas przeciągania
+    // paska przewijania geometria musi być aktualna.
+    let pointer_only = !events.is_empty()
+        && events
+            .iter()
+            .all(|event| matches!(event, Event::PointerMotion { .. } | Event::PointerLeave))
+        && !app.scroll.is_dragging();
+    let groups = if pointer_only {
+        Vec::new()
+    } else {
+        let groups = pages::display_groups(app);
+        let heights = row_heights(&groups, theme);
+        let page = preferences_page(&groups, &heights);
+        app.scroll
+            .configure(scroll_vp, page.content_height(row_height(theme), theme));
+        groups
+    };
 
     for event in events {
         match event {
@@ -1339,10 +4515,11 @@ pub fn handle_events(
                     app.drag_monitor(*position);
                 }
                 app.hover_control = header_bar.control_at(lay.header, theme, *position);
-                app.info_hover = info_button_rect(&lay, theme).contains(*position);
-                app.back_hover =
-                    parent_page(app.page).is_some() && back_button_rect(&lay).contains(*position);
+                app.info_hover = toolbar.action_at(&tb, *position) == Some(TOOLBAR_INFO);
+                app.back_hover = toolbar.back_at(&tb, *position);
                 app.pointer = Some(*position);
+                app.scroll
+                    .set_hovered(scrollbar_hover_at(scroll_vp, *position, theme));
                 if matches!(app.scroll.handle_pointer(event, theme), ScrollDrag::Moved) {
                     continue;
                 }
@@ -1361,6 +4538,9 @@ pub fn handle_events(
                         }
                     });
                 }
+                if let Some((index, area)) = app.eq_drag {
+                    app.on_action(Action::SetEqBand(index, eq_band_db_at(area, position.y)));
+                }
             }
             Event::PointerLeave => {
                 app.hover_control = None;
@@ -1370,6 +4550,8 @@ pub fn handle_events(
                 let nav_rect = nav_content(app, &lay);
                 app.nav.hover_at(nav_rect, None, theme);
                 app.drag = None;
+                app.eq_drag = None;
+                app.scroll.set_hovered(false);
                 app.scroll.release();
             }
             Event::PointerButton(button) if button.state == ButtonState::Pressed => {
@@ -1388,7 +4570,7 @@ pub fn handle_events(
                     continue;
                 }
                 app.nav_query.set_focused(false);
-                if parent_page(app.page).is_some() && back_button_rect(&lay).contains(p) {
+                if toolbar.back_at(&tb, p) {
                     app.on_action(Action::Back);
                     continue;
                 }
@@ -1400,13 +4582,23 @@ pub fn handle_events(
                     }
                     continue;
                 }
-                let info_rect = info_button_rect(&lay, theme);
-                if info_rect.contains(p) {
-                    if app.info_sheet.is_open() {
-                        app.close_info_sheet();
-                    } else {
-                        app.open_info_sheet();
+                match toolbar.action_at(&tb, p) {
+                    Some(TOOLBAR_SEARCH) => {
+                        app.nav_query.set_focused(true);
+                        continue;
                     }
+                    Some(TOOLBAR_INFO) => {
+                        if app.info_sheet.is_open() {
+                            app.close_info_sheet();
+                        } else {
+                            app.open_info_sheet();
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+                if lay.account.contains(p) {
+                    app.go_to(Page::Users);
                     continue;
                 }
                 if lay.header.contains(p) {
@@ -1431,7 +4623,7 @@ pub fn handle_events(
                     }
                     continue;
                 }
-                if !lay.viewport.contains(p) {
+                if !lay.viewport.contains(p) && !scroll_vp.contains(p) {
                     continue;
                 }
                 if matches!(
@@ -1440,15 +4632,87 @@ pub fn handle_events(
                 ) {
                     continue;
                 }
-                if let Some(hero) = displays_hero_rect(app, lay.viewport) {
+                if !lay.viewport.contains(p) {
+                    continue;
+                }
+                if let Some(hero) = desktop_hero_rect(app, lay.viewport) {
                     if hero.contains(p) {
+                        let hero_layout = desktop_hero_layout(app, hero, theme, text);
+                        if hero_layout.browse.contains(p) {
+                            app.on_action(Action::BrowseDesktopWallpaper);
+                        }
+                        continue;
+                    }
+                } else if let Some(hero) = displays_hero_rect(app, lay.viewport) {
+                    if hero.contains(p) {
+                        let hero_layout = displays_hero_layout(app, hero, theme, text);
+                        if hero_layout.primary.is_some_and(|rect| rect.contains(p)) {
+                            let selected = app
+                                .selected_monitor
+                                .min(app.monitors.len().saturating_sub(1));
+                            app.on_action(Action::SetPrimaryMonitor(selected));
+                            continue;
+                        }
                         let tiles = monitor_tiles(app);
-                        let inner = hero_inner(hero);
-                        let scale = monitor_map_scale(inner, &tiles);
-                        for (index, rect) in monitor_tile_rects(inner, &tiles).iter().enumerate() {
+                        let canvas = hero_layout.canvas;
+                        let scale = monitor_map_scale(canvas, &tiles);
+                        for (index, rect) in monitor_tile_rects(canvas, &tiles).iter().enumerate() {
                             if rect.contains(p) {
                                 app.on_action(Action::SelectMonitor(index));
                                 app.begin_monitor_drag(index, p, scale);
+                            }
+                        }
+                        continue;
+                    }
+                } else if let Some(hero) = page_hero_rect(app, lay.viewport) {
+                    if hero.contains(p) {
+                        match app.page {
+                            Page::Workspaces => {
+                                let hero_layout = status_hero_layout(hero, theme, text, None);
+                                let tiles = workspace_tile_rects(
+                                    hero_layout.visual,
+                                    app.workspace_layout.count(),
+                                );
+                                if let Some(index) = tiles.iter().position(|tile| tile.contains(p))
+                                {
+                                    app.on_action(Action::EditWorkspaceName(index));
+                                }
+                            }
+                            Page::Login => {
+                                let label = app.tr("Apply changes");
+                                let hero_layout =
+                                    status_hero_layout(hero, theme, text, Some(label.as_str()));
+                                if hero_layout.action.is_some_and(|rect| rect.contains(p)) {
+                                    app.on_action(Action::ApplyGreeter);
+                                }
+                            }
+                            Page::Users => {
+                                let label = app.tr("Edit account");
+                                let hero_layout =
+                                    status_hero_layout(hero, theme, text, Some(label.as_str()));
+                                if hero_layout.action.is_some_and(|rect| rect.contains(p)) {
+                                    app.on_action(Action::EditAccount);
+                                }
+                            }
+                            Page::DefaultApps => {
+                                let hero_layout = status_hero_layout(hero, theme, text, None);
+                                let tiles = default_app_tile_rects(
+                                    hero_layout.visual,
+                                    luna::default_apps::CATEGORIES.len(),
+                                );
+                                if let Some(index) = tiles.iter().position(|tile| tile.contains(p))
+                                {
+                                    app.on_action(Action::OpenDefaultAppPicker(index));
+                                }
+                            }
+                            _ => {
+                                if let Some((label, action)) = page_hero_button(app, app.page) {
+                                    let hero_layout =
+                                        status_hero_layout(hero, theme, text, Some(label.as_str()));
+                                    if hero_layout.action.is_some_and(|rect| rect.contains(p)) {
+                                        app.on_action(action);
+                                    }
+                                }
                             }
                         }
                         continue;
@@ -1465,6 +4729,7 @@ pub fn handle_events(
                 if button.button == PointerButton::Left {
                     app.scroll.handle_pointer(event, theme);
                     app.drag = None;
+                    app.eq_drag = None;
                     app.end_monitor_drag();
                 }
             }
@@ -1530,7 +4795,12 @@ pub fn handle_events(
                 app.nav_scroll = (app.nav_scroll + scroll.notches_y() * 26.0).clamp(0.0, max);
             }
             Event::Scroll(scroll)
-                if content_viewport(app, lay.viewport).contains(scroll.position) =>
+                if edge_scrollbar_viewport(
+                    content_viewport(app, lay.viewport),
+                    Rect::from_size(size),
+                    theme,
+                )
+                .contains(scroll.position) =>
             {
                 app.scroll.handle_wheel(event);
             }
@@ -1598,7 +4868,37 @@ fn handle_click(
             }
         }
         Control::IconStrip(_) => {}
-        Control::ThemePreview { .. } => {}
+        Control::Chevron => {
+            if hit.rect.contains(p) || hit.control.contains(p) {
+                app.on_action(hit.row.action.clone());
+            }
+        }
+        Control::ThemePreview { .. } => {
+            if hit.rect.contains(p) || hit.control.contains(p) {
+                app.on_action(hit.row.action.clone());
+            }
+        }
+        Control::ThemeCards {
+            options, actions, ..
+        } => {
+            let n = options.len().max(1) as f64;
+            let gap = 12.0;
+            let tile_w = ((hit.control.width() - gap * (n - 1.0)) / n).max(48.0);
+            for index in 0..options.len() {
+                let tile = Rect::from_xywh(
+                    hit.control.x() + index as f64 * (tile_w + gap),
+                    hit.control.y(),
+                    tile_w,
+                    hit.control.height(),
+                );
+                if tile.contains(p) {
+                    if let Some(action) = actions.get(index) {
+                        app.on_action(action.clone());
+                    }
+                    break;
+                }
+            }
+        }
         Control::Switch(_) => {
             // Klik w cały wiersz jest wygodniejszy niż trafianie w mały przełącznik.
             if hit.rect.contains(p) || hit.control.contains(p) {
@@ -1632,16 +4932,16 @@ fn handle_click(
             }
         }
         Control::Accents { target, .. } => {
-            for (index, swatch) in accent_rects(hit.control, theme).iter().enumerate() {
-                if swatch.contains(p) {
-                    let accent = libluna_core::Accent::ALL[index];
-                    app.on_action(match target {
-                        AccentTarget::Desktop => Action::SetAccent(accent),
-                        AccentTarget::Greeter => Action::SetGreeterAccent(accent),
-                        AccentTarget::Lock => Action::SetLockAccent(accent),
-                    });
-                    break;
-                }
+            let swatches = ColorSwatches::new(libluna_core::Accent::ALL.iter().map(|a| a.color()))
+                .dot(24.0)
+                .gap(12.0);
+            if let Some(index) = swatches.index_at(hit.control, p) {
+                let accent = libluna_core::Accent::ALL[index];
+                app.on_action(match target {
+                    AccentTarget::Desktop => Action::SetAccent(accent),
+                    AccentTarget::Greeter => Action::SetGreeterAccent(accent),
+                    AccentTarget::Lock => Action::SetLockAccent(accent),
+                });
             }
         }
         Control::Check(_) => {
@@ -1653,6 +4953,34 @@ fn handle_click(
         Control::Wallpaper { .. } => {
             if hit.rect.contains(p) || hit.control.contains(p) {
                 app.on_action(hit.row.action.clone());
+            }
+        }
+        Control::WallpaperGallery { tiles } => {
+            if hit.control.contains(p) {
+                for (tile, rect) in
+                    tiles
+                        .iter()
+                        .zip(visual_card_rects(hit.control, tiles.len(), 10.0))
+                {
+                    if rect.contains(p) {
+                        app.on_action(tile.action.clone());
+                        break;
+                    }
+                }
+            }
+        }
+        Control::PanelPosition { actions, .. } | Control::PanelLook { actions, .. } => {
+            if hit.control.contains(p) {
+                for (action, rect) in
+                    actions
+                        .iter()
+                        .zip(visual_card_rects(hit.control, actions.len(), 10.0))
+                {
+                    if rect.contains(p) {
+                        app.on_action(action.clone());
+                        break;
+                    }
+                }
             }
         }
         Control::Avatar { .. } => {
@@ -1682,6 +5010,12 @@ fn handle_click(
                     }
                     break;
                 }
+            }
+        }
+        Control::Equalizer { .. } => {
+            if let Some((index, db)) = eq_band_at(hit.control, p) {
+                app.eq_drag = Some((index, hit.control));
+                app.on_action(Action::SetEqBand(index, db));
             }
         }
     }
@@ -1860,10 +5194,7 @@ fn paint_picker(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     let lay = picker_layout(size, &theme);
     ctx.scene
         .fill_rect(Rect::from_size(size), Color::rgba(0.0, 0.0, 0.0, 0.45));
-    ctx.scene
-        .fill_rounded_rect(lay.card, theme.radius.large, theme.colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(lay.card, theme.radius.large, 1.0, theme.colors.border);
+    paint_frosted_panel(ctx, lay.card, theme.radius.large);
 
     let title = match picker.kind {
         pages::PickerKind::Language => app.tr("Interface language"),
@@ -2245,10 +5576,7 @@ fn paint_admin(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     let lay = admin_layout(size, &theme);
     ctx.scene
         .fill_rect(Rect::from_size(size), Color::rgba(0.0, 0.0, 0.0, 0.45));
-    ctx.scene
-        .fill_rounded_rect(lay.card, theme.radius.large, theme.colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(lay.card, theme.radius.large, 1.0, theme.colors.border);
+    paint_frosted_panel(ctx, lay.card, theme.radius.large);
     ctx.label_left(
         lay.title.x(),
         lay.title.center().y,
@@ -2266,6 +5594,9 @@ fn paint_admin(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
         }
         AdminPurpose::SecurityEnabled(false) => {
             app.tr("Disabling the privacy monitor requires administrator approval")
+        }
+        AdminPurpose::UsbKey { .. } => {
+            app.tr("Creating a USB unlock key requires administrator approval")
         }
     };
     ctx.label_left(
@@ -2302,6 +5633,7 @@ fn paint_admin(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
         AdminPurpose::Greeter => app.tr("Apply changes"),
         AdminPurpose::SecurityEnabled(true) => app.tr("Turn on"),
         AdminPurpose::SecurityEnabled(false) => app.tr("Turn off"),
+        AdminPurpose::UsbKey { .. } => app.tr("Create key"),
     };
     dialog_button(app, lay.save, apply, ButtonVariant::Suggested).paint(ctx, lay.save);
     dialog_button(app, lay.cancel, app.tr("Cancel"), ButtonVariant::Default).paint(ctx, lay.cancel);
@@ -2469,10 +5801,7 @@ fn paint_account(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     let lay = account_layout(size, &theme, form);
     ctx.scene
         .fill_rect(Rect::from_size(size), Color::rgba(0.0, 0.0, 0.0, 0.45));
-    ctx.scene
-        .fill_rounded_rect(lay.card, theme.radius.large, theme.colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(lay.card, theme.radius.large, 1.0, theme.colors.border);
+    paint_frosted_panel(ctx, lay.card, theme.radius.large);
     ctx.label_left(
         lay.title.x(),
         lay.title.center().y,
@@ -2485,6 +5814,12 @@ fn paint_account(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
         crate::app::AccountMode::AddUser => app.tr("Creates a home folder and the bash shell"),
         crate::app::AccountMode::ChangePassword { login } => {
             format!("{}: {login}", app.tr("New password for account"))
+        }
+        crate::app::AccountMode::EditAccount { login, .. } => {
+            format!(
+                "{}: {login}",
+                app.tr("Display name shown on the sign-in screen")
+            )
         }
     };
     ctx.label_left(
@@ -2523,6 +5858,7 @@ fn paint_account(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     let submit_label = match form.mode {
         crate::app::AccountMode::AddUser => app.tr("Create account"),
         crate::app::AccountMode::ChangePassword { .. } => app.tr("Change password"),
+        crate::app::AccountMode::EditAccount { .. } => app.tr("Save changes"),
     };
     dialog_button(app, lay.submit, submit_label, ButtonVariant::Suggested).paint(ctx, lay.submit);
     dialog_button(app, lay.cancel, app.tr("Cancel"), ButtonVariant::Default).paint(ctx, lay.cancel);
@@ -2591,10 +5927,7 @@ fn paint_avatar_editor(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     let lay = avatar_layout(size, &theme);
     ctx.scene
         .fill_rect(Rect::from_size(size), Color::rgba(0.0, 0.0, 0.0, 0.45));
-    ctx.scene
-        .fill_rounded_rect(lay.card, theme.radius.large, theme.colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(lay.card, theme.radius.large, 1.0, theme.colors.border);
+    paint_frosted_panel(ctx, lay.card, theme.radius.large);
     ctx.label_left(
         lay.title.x(),
         lay.title.center().y,
@@ -2724,10 +6057,7 @@ fn paint_editor(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     let lay = editor_layout(size, &theme);
     ctx.scene
         .fill_rect(Rect::from_size(size), Color::rgba(0.0, 0.0, 0.0, 0.45));
-    ctx.scene
-        .fill_rounded_rect(lay.card, theme.radius.large, theme.colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(lay.card, theme.radius.large, 1.0, theme.colors.border);
+    paint_frosted_panel(ctx, lay.card, theme.radius.large);
     ctx.label_left(
         lay.title.x(),
         lay.title.center().y,
@@ -2797,10 +6127,7 @@ fn paint_shortcut_record(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     let card = Rect::from_xywh((size.width - w) / 2.0, (size.height - h) / 2.0, w, h);
     ctx.scene
         .fill_rect(Rect::from_size(size), Color::rgba(0.0, 0.0, 0.0, 0.45));
-    ctx.scene
-        .fill_rounded_rect(card, theme.radius.large, theme.colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(card, theme.radius.large, 1.0, theme.colors.border);
+    paint_frosted_panel(ctx, card, theme.radius.large);
     ctx.label_left(
         card.x() + 20.0,
         card.y() + 30.0,
@@ -2872,7 +6199,8 @@ fn paint_info_sheet(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
         return;
     }
 
-    let page = preferences_page(&groups);
+    let heights = row_heights(&groups, &theme);
+    let page = preferences_page(&groups, &heights);
     let mut scroll = app.info_scroll;
     scroll.set_content_height(page.content_height(row_height(&theme), &theme));
     let offset = scroll.offset().min(scroll.max_offset(content));
@@ -2885,17 +6213,22 @@ fn paint_info_sheet(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
 
     ctx.scene.push_clip(content);
     let contents = page.paint(ctx, area, row_height(&theme));
-    for (group, group_rect) in groups.iter().zip(contents.iter()) {
+    for (group_index, (group, group_rect)) in groups.iter().zip(contents.iter()).enumerate() {
+        let rects = PreferencesGroup::row_rects(
+            *group_rect,
+            heights.get(group_index).map(Vec::as_slice).unwrap_or(&[]),
+        );
         for (index, row) in group.rows.iter().enumerate() {
-            let rect = PreferencesGroup::row_rect(*group_rect, index, row_height(&theme));
-            paint_row(
-                ctx,
-                row,
-                rect,
-                index + 1 == group.rows.len(),
-                app.icons.theme,
-                app.pointer,
-            );
+            if let Some(rect) = rects.get(index) {
+                paint_row(
+                    ctx,
+                    row,
+                    *rect,
+                    index + 1 == group.rows.len(),
+                    app.icons.theme,
+                    app.pointer,
+                );
+            }
         }
     }
     ctx.scene.pop_clip();
@@ -2910,7 +6243,8 @@ fn handle_info_events(
     text: &dyn TextLayout,
 ) {
     let groups = pages::info_groups(app);
-    let page = preferences_page(&groups);
+    let heights = row_heights(&groups, theme);
+    let page = preferences_page(&groups, &heights);
     let content = info_content_rect(app, size, theme);
     app.info_scroll
         .configure(content, page.content_height(row_height(theme), theme));
@@ -3344,10 +6678,7 @@ fn paint_wallpaper_picker(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     let lay = wallpaper_layout(app, size, &theme);
     ctx.scene
         .fill_rect(Rect::from_size(size), Color::rgba(0.0, 0.0, 0.0, 0.45));
-    ctx.scene
-        .fill_rounded_rect(lay.card, theme.radius.large, theme.colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(lay.card, theme.radius.large, 1.0, theme.colors.border);
+    paint_frosted_panel(ctx, lay.card, theme.radius.large);
 
     ctx.label_left(
         lay.title.x(),
@@ -3854,10 +7185,7 @@ fn paint_wallpaper_sheet(
     };
     ctx.scene
         .fill_rect(Rect::from_size(size), Color::rgba(0.0, 0.0, 0.0, 0.35));
-    ctx.scene
-        .fill_rounded_rect(lay.sheet, theme.radius.large, theme.colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(lay.sheet, theme.radius.large, 1.0, theme.colors.border);
+    paint_frosted_panel(ctx, lay.sheet, theme.radius.large);
     ctx.label_left(
         lay.sheet_title.x(),
         lay.sheet_title.center().y,
@@ -4000,10 +7328,7 @@ fn paint_wifi_prompt(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     let lay = admin_layout(size, &theme);
     ctx.scene
         .fill_rect(Rect::from_size(size), Color::rgba(0.0, 0.0, 0.0, 0.45));
-    ctx.scene
-        .fill_rounded_rect(lay.card, theme.radius.large, theme.colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(lay.card, theme.radius.large, 1.0, theme.colors.border);
+    paint_frosted_panel(ctx, lay.card, theme.radius.large);
     ctx.label_left(
         lay.title.x(),
         lay.title.center().y,
@@ -4216,10 +7541,7 @@ fn paint_wired_editor(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     let lay = wired_layout(size, &theme);
     ctx.scene
         .fill_rect(Rect::from_size(size), Color::rgba(0.0, 0.0, 0.0, 0.45));
-    ctx.scene
-        .fill_rounded_rect(lay.card, theme.radius.large, theme.colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(lay.card, theme.radius.large, 1.0, theme.colors.border);
+    paint_frosted_panel(ctx, lay.card, theme.radius.large);
     ctx.label_left(
         lay.title.x(),
         lay.title.center().y,
@@ -4283,6 +7605,7 @@ mod tests {
     use super::*;
     use libluna_core::{KeyEvent, Modifiers, PointerEvent, ScrollEvent, Theme, ThemeSettings};
     use libluna_render::TextEngine;
+    use libluna_widgets::soft_glow_image;
 
     fn key(keysym: u32, text: Option<&str>) -> Event {
         Event::Key(KeyEvent {
@@ -4303,7 +7626,14 @@ mod tests {
         let mut app = SettingsApp::new(&ThemeSettings::load());
         app.page = pages::Page::Workspaces;
         let lay = layout(size, &theme);
-        let rect = info_button_rect(&lay, &theme);
+        let toolbar = settings_toolbar(&app);
+        let tb = toolbar_layout(&toolbar, &lay, &theme, &text);
+        let index = toolbar
+            .actions()
+            .iter()
+            .position(|action| action.id() == TOOLBAR_INFO)
+            .expect("przycisk Info");
+        let rect = tb.actions[index];
         let click = Event::PointerButton(PointerEvent {
             position: rect.center(),
             button: PointerButton::Left,
@@ -4607,6 +7937,24 @@ mod tests {
     }
 
     #[test]
+    fn usb_key_admin_prompt_paints() {
+        let theme = Theme::dark();
+        let text = TextEngine::none();
+        let size = Size::new(1080.0, 760.0);
+        let mut app = SettingsApp::new(&ThemeSettings::load());
+        app.admin = Some(crate::app::AdminPrompt::with_i18n(
+            crate::app::AdminPurpose::UsbKey {
+                mount: "/run/media/ala/PEN".to_owned(),
+                label: "PEN".to_owned(),
+            },
+            &crate::i18n::new("en"),
+        ));
+        let mut scene = Scene::new();
+        paint(&app, &mut scene, size, &theme, &text);
+        assert!(!scene.is_empty());
+    }
+
+    #[test]
     fn admin_prompt_paints_and_escape_closes() {
         let theme = Theme::dark();
         let text = TextEngine::none();
@@ -4726,8 +8074,9 @@ mod tests {
 
         let lay = layout(size, &theme);
         let hero = displays_hero_rect(&app, lay.viewport).expect("hero");
+        let hero_layout = displays_hero_layout(&app, hero, &theme, &text);
         let tiles = monitor_tiles(&app);
-        let rects = monitor_tile_rects(hero_inner(hero), &tiles);
+        let rects = monitor_tile_rects(hero_layout.canvas, &tiles);
         assert_eq!(rects.len(), 2);
         let click = Event::PointerButton(PointerEvent {
             position: rects[1].center(),
@@ -4737,6 +8086,136 @@ mod tests {
         });
         handle_events(&mut app, &[click], size, &theme, &text);
         assert_eq!(app.selected_monitor, 1);
+    }
+
+    #[test]
+    fn status_heroes_paint_and_expose_contextual_buttons() {
+        let theme = Theme::dark();
+        let text = TextEngine::none();
+        let size = Size::new(1080.0, 760.0);
+        let mut app = SettingsApp::new(&ThemeSettings::load());
+        let lay = layout(size, &theme);
+
+        app.page = Page::Sound;
+        app.volume = Some((55, false));
+        app.audio_sink = Some("Głośniki".to_owned());
+        let sound = sound_hero_rect(&app, lay.viewport).expect("sound hero");
+        let (label, action) = sound_hero_button(&app).expect("sound button");
+        assert_eq!(action, Action::ToggleMute);
+        let hero_layout = status_hero_layout(sound, &theme, &text, Some(label.as_str()));
+        assert!(hero_layout.action.is_some());
+        let mut scene = Scene::new();
+        paint(&app, &mut scene, size, &theme, &text);
+        assert!(!scene.is_empty());
+
+        app.page = Page::Network;
+        app.network.available = true;
+        app.network.wifi_enabled = true;
+        assert!(network_hero_rect(&app, lay.viewport).is_some());
+        assert_eq!(network_hero_button(&app).unwrap().1, Action::RefreshWifi);
+        app.network.wifi_enabled = false;
+        assert_eq!(network_hero_button(&app).unwrap().1, Action::ToggleWifi);
+
+        app.page = Page::Bluetooth;
+        app.bluetooth.adapters = vec![luna::bluetooth::Adapter {
+            path: "/org/bluez/hci0".to_owned(),
+            name: "hci0".to_owned(),
+            address: "AA:BB".to_owned(),
+            powered: true,
+            discovering: false,
+        }];
+        assert!(bluetooth_hero_rect(&app, lay.viewport).is_some());
+        assert_eq!(
+            bluetooth_hero_button(&app).unwrap().1,
+            Action::SetBluetoothPowered {
+                adapter: "/org/bluez/hci0".to_owned(),
+                powered: false,
+            }
+        );
+        let mut scene = Scene::new();
+        paint(&app, &mut scene, size, &theme, &text);
+        assert!(!scene.is_empty());
+    }
+
+    #[test]
+    fn remaining_pages_paint_hero_cards() {
+        let theme = Theme::dark();
+        let text = TextEngine::none();
+        let size = Size::new(1080.0, 760.0);
+        let mut app = SettingsApp::new(&ThemeSettings::load());
+        app.demo = true;
+        app.storage = Some(pages::StorageInfo {
+            total: 1000,
+            used: 400,
+            avail: 600,
+            ram_total: 800,
+            ram_available: 500,
+        });
+        app.notification_daemon = "Luna".to_owned();
+        app.security_enabled = true;
+        let lay = layout(size, &theme);
+        for page in [
+            Page::Storage,
+            Page::Notifications,
+            Page::Security,
+            Page::Language,
+            Page::Accessibility,
+            Page::Power,
+            Page::Printers,
+            Page::System,
+            Page::About,
+        ] {
+            app.page = page;
+            let hero = page_hero_rect(&app, lay.viewport)
+                .unwrap_or_else(|| panic!("brak hero na stronie {page:?}"));
+            assert!(hero.height() > 100.0, "hero na {page:?} za niskie");
+            let mut scene = Scene::new();
+            paint(&app, &mut scene, size, &theme, &text);
+            assert!(!scene.is_empty(), "strona {page:?} nic nie rysuje");
+        }
+        assert_eq!(
+            page_hero_button(&app, Page::Notifications).map(|(_, action)| action),
+            Some(Action::TestNotification)
+        );
+        assert_eq!(
+            page_hero_button(&app, Page::Security).map(|(_, action)| action),
+            Some(Action::RefreshSecurity)
+        );
+        assert_eq!(
+            page_hero_button(&app, Page::Printers).map(|(_, action)| action),
+            Some(Action::OpenPrinterAdd)
+        );
+    }
+
+    #[test]
+    fn soft_glow_is_cached_as_a_single_image() {
+        let color = Color::from_rgba8(0x35, 0x84, 0xe4, 0xff);
+        let first = soft_glow_image(color, 0.10).expect("obraz poświaty");
+        let second = soft_glow_image(color, 0.10).expect("obraz poświaty");
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(first.rgba.len(), (first.width * first.height * 4) as usize);
+    }
+
+    #[test]
+    fn input_hero_shortcuts_button_navigates() {
+        let theme = Theme::dark();
+        let text = TextEngine::none();
+        let size = Size::new(1080.0, 760.0);
+        let mut app = SettingsApp::new(&ThemeSettings::load());
+        app.page = Page::Input;
+        let lay = layout(size, &theme);
+        let hero = input_hero_rect(&app, lay.viewport).expect("input hero");
+        let (label, _) = input_hero_button(&app).expect("shortcuts button");
+        let hero_layout = status_hero_layout(hero, &theme, &text, Some(label.as_str()));
+        let action_rect = hero_layout.action.expect("action rect");
+        let click = Event::PointerButton(PointerEvent {
+            position: action_rect.center(),
+            button: PointerButton::Left,
+            state: ButtonState::Pressed,
+            modifiers: Modifiers::NONE,
+        });
+        handle_events(&mut app, &[click], size, &theme, &text);
+        assert_eq!(app.page, Page::Shortcuts);
     }
 
     #[test]
@@ -4882,6 +8361,22 @@ mod tests {
     }
 
     #[test]
+    fn every_page_paints_with_glass_theme() {
+        let mut theme = Theme::dark();
+        theme.glass = 0.8;
+        let text = TextEngine::none();
+        let mut app = SettingsApp::new(&ThemeSettings::load());
+        app.demo = true;
+        let size = Size::new(1080.0, 760.0);
+        for page in pages::Page::ALL {
+            app.page = page;
+            let mut scene = Scene::new();
+            paint(&app, &mut scene, size, &theme, &text);
+            assert!(!scene.is_empty(), "strona {page:?} nie rysuje w glass");
+        }
+    }
+
+    #[test]
     fn every_page_paints_and_rows_hit() {
         let theme = Theme::dark();
         let text = TextEngine::none();
@@ -4984,5 +8479,257 @@ mod tests {
             &text,
         );
         assert!(app.drag.is_none());
+    }
+
+    #[test]
+    fn equalizer_bars_map_vertical_drag_to_band_gain() {
+        let theme = Theme::dark();
+        let text = TextEngine::none();
+        let size = Size::new(1080.0, 760.0);
+        let mut app = SettingsApp::new(&ThemeSettings::load());
+        app.demo = true;
+        app.page = Page::Sound;
+        app.eq_available = true;
+        app.eq.enabled = true;
+        let lay = layout(size, &theme);
+        let groups = pages::groups(&app);
+        let hits = row_hits(
+            &groups,
+            content_viewport(&app, lay.viewport),
+            &theme,
+            &text,
+            0.0,
+        );
+        let hit = hits
+            .iter()
+            .find(|hit| matches!(hit.row.control, Control::Equalizer { .. }))
+            .expect("panel korektora");
+        let band = hit.control;
+        let plot = eq_plot_rect(band);
+        let cols = eq_band_rects(plot, BANDS);
+        let x = cols[4].center().x;
+        let press = Point::new(x, plot.y() + 2.0);
+        handle_click(
+            &mut app,
+            RowHit {
+                row: hit.row,
+                rect: hit.rect,
+                control: hit.control,
+            },
+            press,
+            &theme,
+            &text,
+        );
+        assert_eq!(app.eq_drag.map(|(index, _)| index), Some(4));
+        assert!(app.eq.bands[4] >= 10.0, "{}", app.eq.bands[4]);
+
+        let low = Point::new(x, plot.bottom() - 2.0);
+        handle_events(
+            &mut app,
+            &[Event::PointerMotion {
+                position: low,
+                modifiers: Modifiers::NONE,
+            }],
+            size,
+            &theme,
+            &text,
+        );
+        assert!(app.eq.bands[4] <= -10.0, "{}", app.eq.bands[4]);
+
+        handle_events(
+            &mut app,
+            &[Event::PointerButton(PointerEvent {
+                position: low,
+                button: PointerButton::Left,
+                state: ButtonState::Released,
+                modifiers: Modifiers::NONE,
+            })],
+            size,
+            &theme,
+            &text,
+        );
+        assert!(app.eq_drag.is_none());
+    }
+
+    #[test]
+    fn equalizer_hover_highlights_nearest_band_under_pointer() {
+        let theme = Theme::dark();
+        let text = TextEngine::none();
+        let size = Size::new(1080.0, 760.0);
+        let mut app = SettingsApp::new(&ThemeSettings::load());
+        app.demo = true;
+        app.page = Page::Sound;
+        app.eq_available = true;
+        app.eq.enabled = true;
+        let lay = layout(size, &theme);
+        let groups = pages::groups(&app);
+        let hits = row_hits(
+            &groups,
+            content_viewport(&app, lay.viewport),
+            &theme,
+            &text,
+            0.0,
+        );
+        let hit = hits
+            .iter()
+            .find(|hit| matches!(hit.row.control, Control::Equalizer { .. }))
+            .expect("panel korektora");
+        let control = hit.control;
+        let plot = eq_plot_rect(control);
+        let cols = eq_band_rects(plot, BANDS);
+        let p = Point::new(cols[4].center().x, plot.center().y);
+        assert_eq!(eq_hover_band(control, Some(p)), Some(4));
+        let gap = Point::new((cols[4].right() + cols[5].x()) / 2.0, plot.center().y);
+        assert!(matches!(eq_hover_band(control, Some(gap)), Some(4 | 5)));
+        assert_eq!(
+            eq_hover_band(
+                control,
+                Some(Point::new(control.x() + 1.0, plot.center().y))
+            ),
+            Some(0),
+            "lewy margines należy do pierwszego pasma"
+        );
+        assert_eq!(
+            eq_hover_band(
+                control,
+                Some(Point::new(control.right() - 1.0, plot.center().y))
+            ),
+            Some(BANDS - 1),
+            "prawy margines należy do ostatniego pasma"
+        );
+        assert_eq!(eq_hover_band(control, None), None);
+        assert_eq!(
+            eq_hover_band(
+                control,
+                Some(Point::new(control.x() - 50.0, plot.center().y))
+            ),
+            None
+        );
+
+        handle_events(
+            &mut app,
+            &[Event::PointerMotion {
+                position: p,
+                modifiers: Modifiers::NONE,
+            }],
+            size,
+            &theme,
+            &text,
+        );
+        assert_eq!(app.pointer, Some(p));
+        let mut scene = Scene::new();
+        paint(&app, &mut scene, size, &theme, &text);
+        assert!(!scene.is_empty());
+        let hovered_commands = scene.len();
+        app.pointer = None;
+        let mut plain = Scene::new();
+        paint(&app, &mut plain, size, &theme, &text);
+        assert!(
+            hovered_commands > plain.len(),
+            "hover nad pasmem musi dodać podświetlenie"
+        );
+    }
+
+    #[test]
+    fn workspaces_hero_tile_opens_the_editor() {
+        let theme = Theme::dark();
+        let text = TextEngine::none();
+        let size = Size::new(1080.0, 760.0);
+        let mut app = SettingsApp::new(&ThemeSettings::load());
+        app.demo = true;
+        app.page = Page::Workspaces;
+        let lay = layout(size, &theme);
+        let hero = workspaces_hero_rect(&app, lay.viewport).expect("hero przestrzeni");
+        let hero_layout = status_hero_layout(hero, &theme, &text, None);
+        let tiles = workspace_tile_rects(hero_layout.visual, app.workspace_layout.count());
+        assert!(tiles.len() >= 2);
+        let click = Event::PointerButton(PointerEvent {
+            position: tiles[1].center(),
+            button: PointerButton::Left,
+            state: ButtonState::Pressed,
+            modifiers: Modifiers::NONE,
+        });
+        handle_events(&mut app, &[click], size, &theme, &text);
+        let editor = app.editor.as_ref().expect("edytor nazwy przestrzeni");
+        assert_eq!(editor.purpose, crate::app::EditorPurpose::WorkspaceName(1));
+    }
+
+    #[test]
+    fn default_apps_hero_tile_opens_the_picker() {
+        let theme = Theme::dark();
+        let text = TextEngine::none();
+        let size = Size::new(1080.0, 760.0);
+        let mut app = SettingsApp::new(&ThemeSettings::load());
+        app.demo = true;
+        app.page = Page::DefaultApps;
+        app.defaults = luna::default_apps::Defaults {
+            available: true,
+            apps: Vec::new(),
+            current: vec![None; luna::default_apps::CATEGORIES.len()],
+            error: None,
+        };
+        let lay = layout(size, &theme);
+        let hero = default_apps_hero_rect(&app, lay.viewport).expect("hero aplikacji");
+        let hero_layout = status_hero_layout(hero, &theme, &text, None);
+        let tiles =
+            default_app_tile_rects(hero_layout.visual, luna::default_apps::CATEGORIES.len());
+        let click = Event::PointerButton(PointerEvent {
+            position: tiles[2].center(),
+            button: PointerButton::Left,
+            state: ButtonState::Pressed,
+            modifiers: Modifiers::NONE,
+        });
+        handle_events(&mut app, &[click], size, &theme, &text);
+        assert_eq!(app.default_app_target, Some(2));
+        assert!(app.picker.is_some());
+    }
+
+    #[test]
+    fn users_hero_edit_button_opens_the_account_form() {
+        let theme = Theme::dark();
+        let text = TextEngine::none();
+        let size = Size::new(1080.0, 760.0);
+        let mut app = SettingsApp::new(&ThemeSettings::load());
+        app.demo = true;
+        app.page = Page::Users;
+        let lay = layout(size, &theme);
+        let hero = users_hero_rect(&app, lay.viewport).expect("hero użytkowników");
+        let label = app.tr("Edit account");
+        let hero_layout = status_hero_layout(hero, &theme, &text, Some(label.as_str()));
+        let action_rect = hero_layout.action.expect("przycisk edycji");
+        let click = Event::PointerButton(PointerEvent {
+            position: action_rect.center(),
+            button: PointerButton::Left,
+            state: ButtonState::Pressed,
+            modifiers: Modifiers::NONE,
+        });
+        handle_events(&mut app, &[click], size, &theme, &text);
+        assert!(matches!(
+            app.account_form.as_ref().map(|form| &form.mode),
+            Some(crate::app::AccountMode::EditAccount { .. })
+        ));
+    }
+
+    #[test]
+    fn login_hero_apply_button_requests_admin_approval() {
+        let theme = Theme::dark();
+        let text = TextEngine::none();
+        let size = Size::new(1080.0, 760.0);
+        let mut app = SettingsApp::new(&ThemeSettings::load());
+        app.demo = true;
+        app.page = Page::Login;
+        let lay = layout(size, &theme);
+        let hero = login_hero_rect(&app, lay.viewport).expect("hero logowania");
+        let label = app.tr("Apply changes");
+        let hero_layout = status_hero_layout(hero, &theme, &text, Some(label.as_str()));
+        let action_rect = hero_layout.action.expect("przycisk hero");
+        let click = Event::PointerButton(PointerEvent {
+            position: action_rect.center(),
+            button: PointerButton::Left,
+            state: ButtonState::Pressed,
+            modifiers: Modifiers::NONE,
+        });
+        handle_events(&mut app, &[click], size, &theme, &text);
+        assert!(app.admin.is_some());
     }
 }

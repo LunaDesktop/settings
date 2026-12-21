@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use libluna_core::{
-    Color, DisplaySettings, OutputMode, Size, Theme, ThemePreference, ThemeSettings,
+    Accent, Color, DisplaySettings, OutputMode, Size, Theme, ThemePreference, ThemeSettings,
 };
 use libluna_render::{ImageData, Scene, SoftwareRenderer, TextEngine};
 use luna::equalizer::AudioStatus;
@@ -23,8 +23,8 @@ use luna_settings::app::{AccountField, AccountMode, AvatarEditor, SettingsApp};
 use luna_settings::pages::{Monitor, Page, PickerKind, StorageInfo};
 use luna_settings::ui;
 
-const W: u32 = 1080;
-const H: u32 = 760;
+const W: u32 = 1240;
+const H: u32 = 820;
 
 fn main() -> Result<(), Box<dyn Error>> {
     // Podglądy mają pokazywać także style z repo, niezależnie od instalacji systemowej.
@@ -47,9 +47,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let icons = libluna_core::IconSettings::load();
     libluna_core::icons::set_active_icon_set(icons.effective_external());
     libluna_core::icons::set_active_icon_theme(icons.theme);
-    let theme = Theme::dark();
+    let accent = Accent::Orange;
+    let theme = Theme::dark().accented(accent.color(), accent.foreground());
     let text = TextEngine::system();
-    let settings = ThemeSettings::load();
+    let settings = ThemeSettings::new(ThemePreference::Dark, accent);
     let mut runtime = luna_settings::i18n::new("pl");
     runtime.reload_catalogs();
     let i18n = Rc::new(RefCell::new(runtime));
@@ -635,7 +636,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     accessible_settings.text_scale = 150;
     accessible_settings.high_contrast = true;
     app.accessibility = accessible_settings;
-    let accessible_theme = Theme::dark().with_accessibility(&app.accessibility);
+    let accessible_theme = theme.with_accessibility(&app.accessibility);
     let mut scene = Scene::new();
     ui::paint(
         &app,
@@ -654,7 +655,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // Wersja jasna (sprawdza, czy strona nie polega na ciemnych kolorach).
     app.go_to(Page::Appearance);
     app.theme_pref = ThemePreference::Light;
-    let light = Theme::light();
+    let light = Theme::light().accented(accent.color(), accent.foreground());
     let mut scene = Scene::new();
     ui::paint(
         &app,
@@ -669,12 +670,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     std::fs::write("docs/images/luna-settings-appearance-light.png", png)?;
     println!("saved docs/images/luna-settings-appearance-light.png ({W}x{H})");
 
-    // Style z plików — dowód, że zmieniają całą paletę i geometrię, nie tylko akcent.
+    // Style z plików — Pastel i Aurora w wariantach jasnym i ciemnym.
     for (name, style, preference) in [
-        ("appearance-nord", "nord", ThemePreference::Dark),
-        ("appearance-paper", "paper", ThemePreference::Light),
+        ("appearance-pastel-light", "pastel", ThemePreference::Light),
+        ("appearance-pastel-dark", "pastel", ThemePreference::Dark),
+        ("appearance-aurora-light", "aurora", ThemePreference::Light),
+        ("appearance-aurora-dark", "aurora", ThemePreference::Dark),
     ] {
-        let mut styled = ThemeSettings::load();
+        let mut styled = ThemeSettings::new(preference, accent);
         styled.set_style(Some(style.to_owned()));
         let styled_theme = styled.resolve_themed(false);
         app.go_to(Page::Appearance);

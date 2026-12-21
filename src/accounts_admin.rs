@@ -16,6 +16,8 @@ pub enum AccountTask {
     Add { login: String, full_name: String },
     /// Zmiana hasła istniejącego konta.
     Password { login: String },
+    /// Zmiana pełnej nazwy (GECOS) istniejącego konta.
+    FullName { login: String, full_name: String },
 }
 
 impl AccountTask {
@@ -28,6 +30,9 @@ impl AccountTask {
             AccountTask::Password { login } => {
                 vec!["set-password".to_owned(), login.clone()]
             }
+            AccountTask::FullName { login, full_name } => {
+                vec!["set-name".to_owned(), login.clone(), full_name.clone()]
+            }
         }
     }
 
@@ -36,6 +41,7 @@ impl AccountTask {
         match self {
             AccountTask::Add { .. } => "Account created",
             AccountTask::Password { .. } => "Password changed",
+            AccountTask::FullName { .. } => "Account updated",
         }
     }
 }
@@ -158,8 +164,14 @@ mod tests {
             login: "bob".to_owned(),
         };
         assert_eq!(password.helper_args(), vec!["set-password", "bob"]);
+        let name = AccountTask::FullName {
+            login: "ala".to_owned(),
+            full_name: "Ala Nowa".to_owned(),
+        };
+        assert_eq!(name.helper_args(), vec!["set-name", "ala", "Ala Nowa"]);
         assert!(add.helper_args().iter().all(|arg| !arg.contains("tajne")));
         assert_eq!(add.success_key(), "Account created");
         assert_eq!(password.success_key(), "Password changed");
+        assert_eq!(name.success_key(), "Account updated");
     }
 }
