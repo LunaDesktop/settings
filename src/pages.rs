@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use libluna_core::{
     Accent, DecorationsPreference, GreeterSettings, IconTheme, LockWallpaper, OutputMode,
@@ -27,6 +28,7 @@ pub enum Page {
     #[default]
     General,
     Storage,
+    Updates,
     Login,
     LockScreen,
     Notifications,
@@ -49,10 +51,11 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 22] = [
+    pub const ALL: [Page; 23] = [
         Page::Appearance,
         Page::General,
         Page::Storage,
+        Page::Updates,
         Page::Login,
         Page::LockScreen,
         Page::Notifications,
@@ -80,6 +83,7 @@ impl Page {
             Page::Appearance => "appearance",
             Page::General => "general",
             Page::Storage => "storage",
+            Page::Updates => "updates",
             Page::Login => "login",
             Page::LockScreen => "lock-screen",
             Page::Notifications => "notifications",
@@ -119,6 +123,7 @@ impl Page {
             Page::Appearance => "Appearance and Icons",
             Page::General => "Desktop and Panel",
             Page::Storage => "Storage",
+            Page::Updates => "Updates",
             Page::Login => "Login Screen",
             Page::LockScreen => "Lock Screen",
             Page::Notifications => "Notifications",
@@ -146,6 +151,7 @@ impl Page {
             Page::Appearance => IconName::Palette,
             Page::General => IconName::Desktop,
             Page::Storage => IconName::Memory,
+            Page::Updates => IconName::Refresh,
             Page::Login => IconName::User,
             Page::LockScreen => IconName::Lock,
             Page::Notifications => IconName::Bell,
@@ -411,6 +417,10 @@ pub enum Action {
     ToggleAppearancePreview,
     /// Otwiera techniczny panel informacji bieżącej strony.
     OpenInfo,
+    /// Sprawdza aktualizacje w tle (`luna-store-update` / wspólny cache).
+    CheckUpdates,
+    /// Otwiera Sklep na stronie aktualizacji.
+    OpenStoreUpdates,
 }
 
 /// Rodzaj wyszukiwanego wyboru.
@@ -718,6 +728,7 @@ pub fn groups_for(app: &SettingsApp, page: Page) -> Vec<Group> {
         Page::Appearance => appearance(app),
         Page::General => general(app),
         Page::Storage => storage(app),
+        Page::Updates => updates(app),
         Page::Notifications => notifications(app),
         Page::Security => security(app),
         Page::Language => language(app),
@@ -3977,6 +3988,150 @@ fn system(app: &SettingsApp) -> Vec<Group> {
     ]
 }
 
+fn updates(app: &SettingsApp) -> Vec<Group> {
+    let checking = app
+        .action_tasks
+        .iter()
+        .any(|(kind, _)| *kind == crate::app::PendingKind::Updates);
+    let mut status = Vec::new();
+    match &app.updates {
+        None => status.push(info_row(
+            app.tr("No update information yet"),
+            app.tr("Check for updates to see available packages"),
+        )),
+        Some(state) => {
+            let value = if state.total == 0 {
+                app.tr("The system is up to date")
+            } else {
+                app.tr_args(
+                    "{count} updates available",
+                    &[("count", &state.total.to_string())],
+                )
+            };
+            status.push(row(
+                app.tr("Available updates"),
+                Control::Value(value),
+                Action::None,
+            ));
+            status.push(value_row(
+                app.tr("Last checked"),
+                update_age_label(state.checked_at, app),
+            ));
+            if !state.errors.is_empty() {
+                status.push(info_row(
+                    app.tr("Some sources could not be checked"),
+                    state.errors.join("\n"),
+                ));
+            }
+        }
+    }
+    status.push(row_sub(
+        app.tr("Check for updates now"),
+        app.tr("Uses the same update check as Luna Store"),
+        Control::Button {
+            label: if checking {
+                app.tr("Checking…")
+            } else {
+                app.tr("Check now")
+            },
+            suggested: true,
+        },
+        Action::CheckUpdates,
+    ));
+    status.push(row_sub(
+        app.tr("Luna Store"),
+        app.tr("Open the store to install updates"),
+        Control::Button {
+            label: app.tr("Open Store"),
+            suggested: false,
+        },
+        Action::OpenStoreUpdates,
+    ));
+    let mut groups = vec![group(app.tr("Update status"), status)];
+
+    let Some(state) = &app.updates else {
+        return groups;
+    };
+    if !state.sources.is_empty() {
+        let rows = state
+            .sources
+            .iter()
+            .map(|source| {
+                let name = if source.name.is_empty() {
+                    source.id.clone()
+                } else {
+                    source.name.clone()
+                };
+                let detail = if let Some(err) = &source.error {
+                    format!("{}: {err}", app.tr("Error"))
+                } else if let Some(warning) = &source.warning {
+                    warning.clone()
+                } else if source.updates.is_empty() {
+                    app.tr("No updates")
+                } else {
+                    app.tr_args(
+                        "{count} updates",
+                        &[("count", &source.updates.len().to_string())],
+                    )
+                };
+                info_row(name, detail)
+            })
+            .collect();
+        groups.push(group(app.tr("Sources"), rows));
+    }
+
+    let package_count: usize = state
+        .sources
+        .iter()
+        .filter(|source| source.error.is_none())
+        .map(|source| source.updates.len())
+        .sum();
+    if package_count > 0 {
+        const LIMIT: usize = 80;
+        let mut rows = Vec::new();
+        for (name, version) in state
+            .sources
+            .iter()
+            .filter(|source| source.error.is_none())
+            .flat_map(|source| source.updates.iter())
+            .take(LIMIT)
+        {
+            rows.push(value_row(name.clone(), version.clone()));
+        }
+        if package_count > LIMIT {
+            rows.push(info_row(
+                app.tr_args(
+                    "and {count} more updates",
+                    &[("count", &(package_count - LIMIT).to_string())],
+                ),
+                app.tr("Open Luna Store to see the full list"),
+            ));
+        }
+        groups.push(group(app.tr("Available packages"), rows));
+    }
+    groups
+}
+
+fn update_age_label(checked_at: u64, app: &SettingsApp) -> String {
+    if checked_at == 0 {
+        return app.tr("Never");
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let age = now.saturating_sub(checked_at);
+    match age {
+        0..=59 => app.tr("Just now"),
+        60..=3599 => app.tr_args("{count} min ago", &[("count", &(age / 60).to_string())]),
+        3600..=86399 => app.tr_args("{count} h ago", &[("count", &(age / 3600).to_string())]),
+        _ => app.tr_args(
+            "{count} days ago",
+            &[("count", &(age / 86_400).to_string())],
+        ),
+    }
+}
+
 fn about(app: &SettingsApp) -> Vec<Group> {
     let mut groups = vec![
         group(
@@ -5619,5 +5774,32 @@ mod tests {
             .all(|item| item.value.starts_with("dir:") || item.value.starts_with("file:")));
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn updates_page_shows_daemon_state_and_actions() {
+        let mut app = app_with(Page::Updates);
+        app.updates = Some(luna_store::updater::UpdateState {
+            checked_at: 1,
+            total: 1,
+            sources: vec![luna_store::updater::UpdateSource {
+                id: "arch".to_owned(),
+                name: "Arch".to_owned(),
+                updates: vec![("bash".to_owned(), "5.3".to_owned())],
+                warning: None,
+                error: None,
+            }],
+            errors: Vec::new(),
+        });
+        let groups = groups_for(&app, Page::Updates);
+        let rows: Vec<&Row> = groups.iter().flat_map(|group| group.rows.iter()).collect();
+        assert!(rows
+            .iter()
+            .any(|row| row.title == "bash"
+                && matches!(&row.control, Control::Value(v) if v == "5.3")));
+        assert!(rows.iter().any(|row| row.action == Action::CheckUpdates));
+        assert!(rows
+            .iter()
+            .any(|row| row.action == Action::OpenStoreUpdates));
     }
 }

@@ -707,6 +707,9 @@ pub struct SettingsApp {
     pub title: String,
     /// Migawka zajętości dysku i pamięci RAM (strona „Pamięć”).
     pub storage: Option<pages::StorageInfo>,
+    /// Last result of `luna-store-update` (shared `updates-state.json`).
+    pub updates: Option<luna_store::updater::UpdateState>,
+    pub updates_next: std::time::Instant,
     pub volume: Option<(u8, bool)>,
     pub audio_sink: Option<String>,
     pub brightness: Option<u8>,
@@ -956,6 +959,7 @@ pub enum PendingKind {
     Color,
     Session,
     DefaultApps,
+    Updates,
 }
 
 impl PendingKind {
@@ -968,6 +972,7 @@ impl PendingKind {
             PendingKind::Color => "Color profile updated",
             PendingKind::Session => "Switching session…",
             PendingKind::DefaultApps => "Default application changed",
+            PendingKind::Updates => "Updates checked",
         }
     }
 }
@@ -1031,6 +1036,8 @@ impl SettingsApp {
                 .unwrap_or_else(|_| "?".to_owned()),
             title,
             storage: None,
+            updates: luna_store::updater::load_state(),
+            updates_next: std::time::Instant::now(),
             volume: system::read_volume(),
             audio_sink: None,
             brightness: system::read_brightness(),
@@ -1311,6 +1318,7 @@ impl SettingsApp {
             }
             Page::Shortcuts => self.shortcuts = ShortcutSettings::load(),
             Page::Storage => self.storage = pages::storage_usage(),
+            Page::Updates => self.refresh_updates(),
             _ => {}
         }
     }
@@ -1400,7 +1408,14 @@ impl SettingsApp {
                 let defaults = default_apps::snapshot(&self.i18n.borrow());
                 self.defaults = defaults;
             }
+            PendingKind::Updates => self.refresh_updates(),
         }
+    }
+
+    /// Reloads the update state written by `luna-store-update` / the store.
+    pub fn refresh_updates(&mut self) {
+        self.updates = luna_store::updater::load_state();
+        self.updates_next = std::time::Instant::now() + Duration::from_secs(5);
     }
 
     /// Otwiera panel Info z grupami technicznymi bieżącej strony.
@@ -4087,6 +4102,30 @@ impl SettingsApp {
                 self.appearance_preview = !self.appearance_preview;
             }
             Action::OpenInfo => self.open_info_sheet(),
+            Action::CheckUpdates => {
+                if self
+                    .action_tasks
+                    .iter()
+                    .any(|(kind, _)| *kind == PendingKind::Updates)
+                {
+                    return;
+                }
+                self.show_status(self.tr("Checking for updates…"));
+                self.run_task(PendingKind::Updates, || {
+                    luna_store::updater::refresh().map(|_| ())
+                });
+            }
+            Action::OpenStoreUpdates => {
+                match std::process::Command::new("luna-store")
+                    .arg("--page=updates")
+                    .spawn()
+                {
+                    Ok(_) => self.show_status(self.tr("Opening Luna Store…")),
+                    Err(err) => {
+                        self.show_status(format!("{}: {err}", self.tr("Could not open Luna Store")))
+                    }
+                }
+            }
         }
     }
 
@@ -4405,7 +4444,12 @@ fn nav_entries(i18n: &LunaI18n, query: &str) -> (NavList, Vec<Option<Page>>) {
             Page::Bluetooth,
             Page::Input,
         ],
-        &[Page::Notifications, Page::Power, Page::Storage],
+        &[
+            Page::Notifications,
+            Page::Power,
+            Page::Storage,
+            Page::Updates,
+        ],
         &[
             Page::Security,
             Page::Users,
@@ -4638,6 +4682,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         app.poll_wallpaper_choice();
 
         // Bluetooth: odświeżanie co 2 s, dopóki strona jest otwarta (skanowanie).
+        if app.page == Page::Updates && std::time::Instant::now() >= app.updates_next {
+            app.refresh_updates();
+        }
         if app.page == Page::Bluetooth && app.bluetooth_next.elapsed() >= Duration::from_secs(2) {
             app.bluetooth_next = std::time::Instant::now() + Duration::from_secs(2);
             app.refresh_bluetooth();
@@ -4848,6 +4895,7 @@ mod tests {
                 Page::Notifications,
                 Page::Power,
                 Page::Storage,
+                Page::Updates,
                 Page::Security,
                 Page::Users,
                 Page::Language,
