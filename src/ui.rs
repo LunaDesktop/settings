@@ -5213,6 +5213,7 @@ fn paint_picker(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
         pages::PickerKind::CursorSize => app.tr("Cursor size"),
         pages::PickerKind::FontFile => app.tr("Install font from disk"),
         pages::PickerKind::Decorations => app.tr("Window decorations"),
+        pages::PickerKind::PluginSetting => app.tr("Plugin setting"),
     };
     ctx.label_left(
         lay.title.x(),

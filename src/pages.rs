@@ -13,6 +13,7 @@ use libluna_core::{
     PanelLook, PanelPosition, ThemePreference, TrayStyle,
 };
 use libluna_i18n::LunaI18n;
+use libluna_plugins::{load_plugin_locale, Manifest, SettingValue};
 use libluna_render::ImageData;
 use libluna_widgets::IconName;
 use luna::equalizer::{Preset, BANDS, MAX_GAIN_DB};
@@ -46,12 +47,13 @@ pub enum Page {
     Sound,
     Power,
     Printers,
+    Plugins,
     System,
     About,
 }
 
 impl Page {
-    pub const ALL: [Page; 23] = [
+    pub const ALL: [Page; 24] = [
         Page::Appearance,
         Page::General,
         Page::Storage,
@@ -73,6 +75,7 @@ impl Page {
         Page::Sound,
         Page::Power,
         Page::Printers,
+        Page::Plugins,
         Page::System,
         Page::About,
     ];
@@ -101,6 +104,7 @@ impl Page {
             Page::Sound => "sound",
             Page::Power => "power",
             Page::Printers => "printers",
+            Page::Plugins => "plugins",
             Page::System => "system",
             Page::About => "about",
         }
@@ -141,6 +145,7 @@ impl Page {
             Page::Sound => "Sound",
             Page::Power => "Power",
             Page::Printers => "Printers",
+            Page::Plugins => "Plugins",
             Page::System => "System",
             Page::About => "About",
         }
@@ -169,6 +174,7 @@ impl Page {
             Page::Sound => IconName::Volume,
             Page::Power => IconName::Power,
             Page::Printers => IconName::Printer,
+            Page::Plugins => IconName::Component,
             Page::System => IconName::Settings,
             Page::About => IconName::Moon,
         }
@@ -421,6 +427,190 @@ pub enum Action {
     CheckUpdates,
     /// Otwiera Sklep na stronie aktualizacji.
     OpenStoreUpdates,
+    /// Zapisuje ustawienie wtyczki (`value` jako tekst: bool/number/select/text).
+    SetPluginSetting {
+        plugin_id: String,
+        key: String,
+        value: String,
+    },
+    /// Otwiera edytor tekstowy/liczbowy ustawienia wtyczki.
+    OpenPluginSettingEditor {
+        plugin_id: String,
+        key: String,
+    },
+    /// Otwiera wybór wartości dla ustawienia typu `select`.
+    OpenPluginSettingPicker {
+        plugin_id: String,
+        key: String,
+    },
+}
+
+/// Wartość ustawienia wtyczki wczytana z konfiguracji.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PluginSettingValue {
+    Bool(bool),
+    Number(f64),
+    Text(String),
+    Select(String),
+}
+
+/// Jedno ustawienie wtyczki wyrenderowane na stronie „Wtyczki”.
+#[derive(Debug, Clone)]
+pub struct PluginSettingField {
+    pub key: String,
+    pub kind: String,
+    pub label: String,
+    pub description: Option<String>,
+    pub value: PluginSettingValue,
+    pub options: Vec<(String, String)>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub unit: Option<String>,
+}
+
+/// Zainstalowana wtyczka (odczytana z `~/.local/share/luna/plugins`).
+#[derive(Debug, Clone)]
+pub struct InstalledPlugin {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub author: String,
+    pub description: String,
+    pub license: Option<String>,
+    pub settings: Vec<PluginSettingField>,
+}
+
+fn default_to_json(value: &SettingValue) -> serde_json::Value {
+    match value {
+        SettingValue::Bool(flag) => serde_json::Value::Bool(*flag),
+        SettingValue::Number(number) => serde_json::Number::from_f64(*number)
+            .map(serde_json::Value::Number)
+            .unwrap_or(serde_json::Value::Null),
+        SettingValue::Text(text) => serde_json::Value::String(text.clone()),
+    }
+}
+
+/// Wczytuje zainstalowane wtyczki i ich bieżącą konfigurację.
+pub fn load_installed_plugins(locale: &str) -> Vec<InstalledPlugin> {
+    let plugins_dir = libluna_plugins::default_plugins_dir();
+    let config_dir = libluna_plugins::default_config_dir();
+    let Ok(entries) = std::fs::read_dir(&plugins_dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.is_dir())
+        .collect();
+    paths.sort();
+    let mut plugins = Vec::new();
+    for dir in paths {
+        if dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with('.'))
+        {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(dir.join("plugin.json")) else {
+            continue;
+        };
+        let Ok(manifest) = Manifest::from_json(&text) else {
+            continue;
+        };
+        let config: serde_json::Value =
+            std::fs::read_to_string(config_dir.join(format!("{}.json", manifest.id)))
+                .ok()
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_else(|| serde_json::json!({}));
+        let translations = load_plugin_locale(&dir, locale);
+        let mut settings = Vec::new();
+        for spec in &manifest.settings {
+            let label = spec
+                .label_key
+                .as_deref()
+                .and_then(|key| translations.get(key))
+                .cloned()
+                .unwrap_or_else(|| {
+                    if spec.label.trim().is_empty() {
+                        spec.key.clone()
+                    } else {
+                        spec.label.clone()
+                    }
+                });
+            let description = spec
+                .description_key
+                .as_deref()
+                .and_then(|key| translations.get(key))
+                .cloned()
+                .or_else(|| spec.description.clone());
+            let raw = config
+                .get(&spec.key)
+                .cloned()
+                .or_else(|| spec.default.as_ref().map(default_to_json));
+            let value = match spec.kind_str() {
+                "bool" => PluginSettingValue::Bool(
+                    raw.as_ref()
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false),
+                ),
+                "number" => {
+                    let number = raw.as_ref().and_then(|value| match value {
+                        serde_json::Value::Number(number) => number.as_f64(),
+                        serde_json::Value::String(text) => text.trim().parse::<f64>().ok(),
+                        _ => None,
+                    });
+                    PluginSettingValue::Number(number.unwrap_or(0.0))
+                }
+                "select" => {
+                    let current = raw
+                        .as_ref()
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                        .or_else(|| spec.options.first().map(|o| o.value().to_owned()))
+                        .unwrap_or_default();
+                    PluginSettingValue::Select(current)
+                }
+                _ => PluginSettingValue::Text(
+                    raw.as_ref()
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                        .unwrap_or_default(),
+                ),
+            };
+            let options = spec
+                .options
+                .iter()
+                .map(|option| (option.value().to_owned(), option.label().to_owned()))
+                .collect();
+            settings.push(PluginSettingField {
+                key: spec.key.clone(),
+                kind: spec.kind_str().to_owned(),
+                label,
+                description,
+                value,
+                options,
+                min: spec.min,
+                max: spec.max,
+                unit: spec.unit.clone(),
+            });
+        }
+        plugins.push(InstalledPlugin {
+            id: manifest.id.clone(),
+            name: manifest.display_name(locale),
+            version: manifest.version.clone(),
+            author: manifest.author.clone(),
+            description: manifest.display_description(locale),
+            license: manifest.license.clone(),
+            settings,
+        });
+    }
+    plugins.sort_by_cached_key(|plugin| plugin.name.to_lowercase());
+    plugins
+}
+
+/// Format liczby w polu ustawienia (bez zbędnych zer).
+pub fn format_plugin_number(value: f64) -> String {
+    format!("{value}")
 }
 
 /// Rodzaj wyszukiwanego wyboru.
@@ -454,6 +644,8 @@ pub enum PickerKind {
     CursorSize,
     /// Wygląd przycisków okna (domyślne / z motywu / kolorowe).
     Decorations,
+    /// Wybór wartości ustawienia wtyczki (`SettingsApp::plugin_select_target`).
+    PluginSetting,
 }
 
 /// Do czego należy wybrany akcent.
@@ -746,6 +938,7 @@ pub fn groups_for(app: &SettingsApp, page: Page) -> Vec<Group> {
         Page::Sound => sound(app),
         Page::Power => power(app),
         Page::Printers => printers(app),
+        Page::Plugins => plugins_page(app),
         Page::System => system(app),
         Page::About => about(app),
     }
@@ -4132,6 +4325,155 @@ fn update_age_label(checked_at: u64, app: &SettingsApp) -> String {
     }
 }
 
+fn row_with_optional_subtitle(
+    title: impl Into<String>,
+    subtitle: Option<String>,
+    control: Control,
+    action: Action,
+) -> Row {
+    let mut built = row(title, control, action);
+    built.subtitle = subtitle.filter(|text| !text.trim().is_empty());
+    built
+}
+
+fn plugins_page(app: &SettingsApp) -> Vec<Group> {
+    if app.plugins.is_empty() {
+        return vec![group(
+            app.tr("Plugins"),
+            vec![info_row(
+                app.tr("No plugins installed"),
+                app.tr("Install plugins with luna-plugin or Luna Store"),
+            )],
+        )];
+    }
+    let mut groups = Vec::new();
+    for plugin in &app.plugins {
+        let mut rows = Vec::new();
+        if !plugin.description.trim().is_empty() {
+            rows.push(info_row(
+                format!("{} · v{}", plugin.name, plugin.version),
+                plugin.description.clone(),
+            ));
+        }
+        if plugin.settings.is_empty() {
+            rows.push(value_row(app.tr("Version"), plugin.version.clone()));
+            if !plugin.author.trim().is_empty() {
+                rows.push(value_row(app.tr("Author"), plugin.author.clone()));
+            }
+            if let Some(license) = &plugin.license {
+                rows.push(value_row(app.tr("License"), license.clone()));
+            }
+            rows.push(info_row(
+                app.tr("This plugin has no configurable settings"),
+                app.tr("Settings are declared in plugin.json"),
+            ));
+        } else {
+            for setting in &plugin.settings {
+                let mut subtitle = setting.description.clone();
+                if let (Some(min), Some(max)) = (setting.min, setting.max) {
+                    let range = format!(
+                        "{}–{}",
+                        format_plugin_number(min),
+                        format_plugin_number(max)
+                    );
+                    subtitle = Some(match subtitle {
+                        Some(text) if !text.trim().is_empty() => format!("{text} ({range})"),
+                        _ => range,
+                    });
+                }
+                let plugin_id = plugin.id.clone();
+                let key = setting.key.clone();
+                let built = match &setting.value {
+                    PluginSettingValue::Bool(on) => row_with_optional_subtitle(
+                        setting.label.clone(),
+                        subtitle,
+                        Control::Switch(*on),
+                        Action::SetPluginSetting {
+                            plugin_id,
+                            key,
+                            value: (!*on).to_string(),
+                        },
+                    ),
+                    PluginSettingValue::Number(number) => {
+                        let mut text = format_plugin_number(*number);
+                        if let Some(unit) = &setting.unit {
+                            if !unit.trim().is_empty() {
+                                text.push(' ');
+                                text.push_str(unit);
+                            }
+                        }
+                        row_with_optional_subtitle(
+                            setting.label.clone(),
+                            subtitle,
+                            Control::Value(text),
+                            Action::OpenPluginSettingEditor { plugin_id, key },
+                        )
+                    }
+                    PluginSettingValue::Text(text) => row_with_optional_subtitle(
+                        setting.label.clone(),
+                        subtitle,
+                        Control::Value(if text.trim().is_empty() {
+                            "—".to_owned()
+                        } else {
+                            text.clone()
+                        }),
+                        Action::OpenPluginSettingEditor { plugin_id, key },
+                    ),
+                    PluginSettingValue::Select(current) => {
+                        let options: Vec<String> = setting
+                            .options
+                            .iter()
+                            .map(|(_, label)| label.clone())
+                            .collect();
+                        if !options.is_empty() && options.len() <= 3 {
+                            let selected = setting
+                                .options
+                                .iter()
+                                .position(|(value, _)| value == current)
+                                .unwrap_or(0);
+                            let actions: Vec<Action> = setting
+                                .options
+                                .iter()
+                                .map(|(value, _)| Action::SetPluginSetting {
+                                    plugin_id: plugin_id.clone(),
+                                    key: key.clone(),
+                                    value: value.clone(),
+                                })
+                                .collect();
+                            row_with_optional_subtitle(
+                                setting.label.clone(),
+                                subtitle,
+                                Control::Segmented {
+                                    options,
+                                    selected,
+                                    actions,
+                                },
+                                Action::None,
+                            )
+                        } else {
+                            let label = setting
+                                .options
+                                .iter()
+                                .find(|(value, _)| value == current)
+                                .map(|(_, label)| label.clone())
+                                .unwrap_or_else(|| current.clone());
+                            row_with_optional_subtitle(
+                                setting.label.clone(),
+                                subtitle,
+                                Control::Select { value: label },
+                                Action::OpenPluginSettingPicker { plugin_id, key },
+                            )
+                        }
+                    }
+                };
+                rows.push(built);
+            }
+        }
+        groups.push(group(plugin.name.clone(), rows));
+    }
+    groups
+}
+
 fn about(app: &SettingsApp) -> Vec<Group> {
     let mut groups = vec![
         group(
@@ -5801,5 +6143,80 @@ mod tests {
         assert!(rows
             .iter()
             .any(|row| row.action == Action::OpenStoreUpdates));
+    }
+
+    #[test]
+    fn plugins_page_renders_settings_controls() {
+        let mut app = app_with(Page::Plugins);
+        app.plugins = vec![InstalledPlugin {
+            id: "weather".to_owned(),
+            name: "Pogoda".to_owned(),
+            version: "1.0.0".to_owned(),
+            author: "Luna".to_owned(),
+            description: "Bieżąca pogoda".to_owned(),
+            license: Some("GPL-3.0-or-later".to_owned()),
+            settings: vec![
+                PluginSettingField {
+                    key: "city".to_owned(),
+                    kind: "text".to_owned(),
+                    label: "Miasto".to_owned(),
+                    description: Some("Nazwa pod temperaturą".to_owned()),
+                    value: PluginSettingValue::Text("Warszawa".to_owned()),
+                    options: Vec::new(),
+                    min: None,
+                    max: None,
+                    unit: None,
+                },
+                PluginSettingField {
+                    key: "units".to_owned(),
+                    kind: "select".to_owned(),
+                    label: "Jednostki".to_owned(),
+                    description: None,
+                    value: PluginSettingValue::Select("metric".to_owned()),
+                    options: vec![
+                        ("metric".to_owned(), "Metryczne".to_owned()),
+                        ("imperial".to_owned(), "Imperialne".to_owned()),
+                    ],
+                    min: None,
+                    max: None,
+                    unit: None,
+                },
+                PluginSettingField {
+                    key: "show_wind".to_owned(),
+                    kind: "bool".to_owned(),
+                    label: "Pokaż wiatr".to_owned(),
+                    description: None,
+                    value: PluginSettingValue::Bool(true),
+                    options: Vec::new(),
+                    min: None,
+                    max: None,
+                    unit: None,
+                },
+            ],
+        }];
+        let groups = content_groups(&app);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].title, "Pogoda");
+        let rows = &groups[0].rows;
+        assert!(rows.iter().any(|row| row.title == "Miasto"
+            && matches!(&row.control, Control::Value(value) if value == "Warszawa")
+            && matches!(row.action, Action::OpenPluginSettingEditor { .. })));
+        assert!(rows.iter().any(
+            |row| row.title == "Jednostki" && matches!(row.control, Control::Segmented { .. })
+        ));
+        assert!(rows.iter().any(|row| row.title == "Pokaż wiatr"
+            && matches!(row.control, Control::Switch(true))
+            && matches!(&row.action, Action::SetPluginSetting { value, .. } if value == "false")));
+    }
+
+    #[test]
+    fn plugins_page_without_plugins_shows_hint() {
+        let mut app = app_with(Page::Plugins);
+        app.plugins.clear();
+        let groups = content_groups(&app);
+        assert!(groups
+            .iter()
+            .flat_map(|group| group.rows.iter())
+            .any(|row| row.title == tr("No plugins installed")));
     }
 }

@@ -137,6 +137,8 @@ pub enum EditorPurpose {
     DesktopFolder,
     /// Nazwa własnego presetu korektora.
     EqPresetName,
+    /// Edycja tekstowego/liczbowego ustawienia wtyczki.
+    PluginSetting,
 }
 
 /// Mały edytor tekstu (np. nazwa przestrzeni roboczej).
@@ -865,6 +867,12 @@ pub struct SettingsApp {
     pub colors: colors::Snapshot,
     /// Urządzenie colord, dla którego otwarto wybór profilu.
     pub color_target: Option<String>,
+    /// Zainstalowane wtyczki i ich konfiguracja (strona „Wtyczki”).
+    pub plugins: Vec<pages::InstalledPlugin>,
+    /// Które ustawienie wtyczki edytuje otwarty [`TextEditor`].
+    pub plugin_edit_target: Option<(String, String)>,
+    /// Którego ustawienia `select` dotyczy otwarty wybór.
+    pub plugin_select_target: Option<(String, String)>,
     /// Ustawienia dostępności (`~/.config/luna/accessibility.conf`).
     pub accessibility: libluna_core::AccessibilitySettings,
     /// Domyślne aplikacje (`xdg-mime`, wpisy `.desktop`).
@@ -1062,6 +1070,9 @@ impl SettingsApp {
             desktop_wallpaper: wallpaper::configured_path(),
             font_dir: libluna_core::fonts::default_browse_dir(),
             font_entries: Vec::new(),
+            plugins: pages::load_installed_plugins(&language),
+            plugin_edit_target: None,
+            plugin_select_target: None,
             language,
             languages,
             icons,
@@ -1317,10 +1328,184 @@ impl SettingsApp {
                 self.defaults = defaults;
             }
             Page::Shortcuts => self.shortcuts = ShortcutSettings::load(),
+            Page::Plugins => self.reload_plugins(),
             Page::Storage => self.storage = pages::storage_usage(),
             Page::Updates => self.refresh_updates(),
             _ => {}
         }
+    }
+
+    /// Ponownie wczytuje zainstalowane wtyczki i ich konfigurację.
+    pub fn reload_plugins(&mut self) {
+        self.plugins = pages::load_installed_plugins(&self.language);
+    }
+
+    fn plugin_setting_kind(
+        &self,
+        plugin_id: &str,
+        key: &str,
+    ) -> Option<(String, Option<f64>, Option<f64>)> {
+        let plugin = self.plugins.iter().find(|plugin| plugin.id == plugin_id)?;
+        let setting = plugin.settings.iter().find(|setting| setting.key == key)?;
+        Some((setting.kind.clone(), setting.min, setting.max))
+    }
+
+    fn write_plugin_setting(
+        &mut self,
+        plugin_id: &str,
+        key: &str,
+        json: serde_json::Value,
+        value: pages::PluginSettingValue,
+    ) {
+        let path = libluna_plugins::default_config_dir().join(format!("{plugin_id}.json"));
+        let mut config: serde_json::Value = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
+        if !config.is_object() {
+            config = serde_json::json!({});
+        }
+        if let Some(object) = config.as_object_mut() {
+            object.insert(key.to_owned(), json);
+        }
+        let serialized = match serde_json::to_string_pretty(&config) {
+            Ok(text) => text,
+            Err(err) => {
+                self.show_status(format!(
+                    "{}: {err}",
+                    self.tr("Could not save plugin settings")
+                ));
+                return;
+            }
+        };
+        let result = path
+            .parent()
+            .map(std::fs::create_dir_all)
+            .unwrap_or(Ok(()))
+            .and_then(|_| std::fs::write(&path, format!("{serialized}\n")));
+        match result {
+            Ok(()) => {
+                if let Some(plugin) = self
+                    .plugins
+                    .iter_mut()
+                    .find(|plugin| plugin.id == plugin_id)
+                {
+                    if let Some(setting) = plugin.settings.iter_mut().find(|s| s.key == key) {
+                        setting.value = value;
+                    }
+                }
+                self.show_status(self.tr("Plugin settings saved"));
+            }
+            Err(err) => self.show_status(format!(
+                "{}: {err}",
+                self.tr("Could not save plugin settings")
+            )),
+        }
+    }
+
+    /// Zapisuje ustawienie wtyczki podane jako tekst (bool/liczba/wybór/tekst).
+    pub fn set_plugin_setting_text(&mut self, plugin_id: &str, key: &str, value: String) {
+        let Some((kind, min, max)) = self.plugin_setting_kind(plugin_id, key) else {
+            return;
+        };
+        match kind.as_str() {
+            "number" => {
+                let normalized = value.trim().replace(',', ".");
+                let Ok(number) = normalized.parse::<f64>() else {
+                    self.show_status(self.tr("Invalid number"));
+                    return;
+                };
+                if !number.is_finite()
+                    || min.is_some_and(|min| number < min)
+                    || max.is_some_and(|max| number > max)
+                {
+                    self.show_status(self.tr("Value out of range"));
+                    return;
+                }
+                let json = if number.fract() == 0.0 {
+                    serde_json::Value::Number((number as i64).into())
+                } else {
+                    serde_json::Number::from_f64(number)
+                        .map(serde_json::Value::Number)
+                        .unwrap_or(serde_json::Value::Null)
+                };
+                self.write_plugin_setting(
+                    plugin_id,
+                    key,
+                    json,
+                    pages::PluginSettingValue::Number(number),
+                );
+            }
+            "bool" => {
+                let parsed = matches!(value.as_str(), "true" | "1" | "on");
+                self.write_plugin_setting(
+                    plugin_id,
+                    key,
+                    serde_json::Value::Bool(parsed),
+                    pages::PluginSettingValue::Bool(parsed),
+                );
+            }
+            "select" => {
+                let valid = self
+                    .plugins
+                    .iter()
+                    .find(|plugin| plugin.id == plugin_id)
+                    .and_then(|plugin| plugin.settings.iter().find(|s| s.key == key))
+                    .is_some_and(|setting| {
+                        setting.options.iter().any(|(option, _)| option == &value)
+                    });
+                if !valid {
+                    return;
+                }
+                self.write_plugin_setting(
+                    plugin_id,
+                    key,
+                    serde_json::Value::String(value.clone()),
+                    pages::PluginSettingValue::Select(value),
+                );
+            }
+            _ => self.write_plugin_setting(
+                plugin_id,
+                key,
+                serde_json::Value::String(value.clone()),
+                pages::PluginSettingValue::Text(value),
+            ),
+        }
+    }
+
+    /// Otwiera edytor tekstu/liczby dla ustawienia wtyczki.
+    pub fn open_plugin_setting_editor(&mut self, plugin_id: &str, key: &str) {
+        let target = self
+            .plugins
+            .iter()
+            .find(|p| p.id == plugin_id)
+            .and_then(|plugin| {
+                let setting = plugin.settings.iter().find(|s| s.key == key)?;
+                if setting.kind != "text" && setting.kind != "number" {
+                    return None;
+                }
+                let current = match &setting.value {
+                    pages::PluginSettingValue::Number(number) => {
+                        pages::format_plugin_number(*number)
+                    }
+                    pages::PluginSettingValue::Text(text)
+                    | pages::PluginSettingValue::Select(text) => text.clone(),
+                    pages::PluginSettingValue::Bool(flag) => flag.to_string(),
+                };
+                Some((format!("{} — {}", plugin.name, setting.label), current))
+            });
+        let Some((title, current)) = target else {
+            return;
+        };
+        let mut entry = Entry::new(self.tr("Value"));
+        entry.set_text(&current);
+        entry.set_focused(true);
+        self.plugin_edit_target = Some((plugin_id.to_owned(), key.to_owned()));
+        self.editor = Some(TextEditor {
+            title,
+            entry,
+            purpose: EditorPurpose::PluginSetting,
+        });
     }
 
     /// Odświeża migawkę BlueZ w tle (D-Bus może czekać na skanowanie).
@@ -2040,6 +2225,28 @@ impl SettingsApp {
                     value: preference.key().to_owned(),
                 })
                 .collect(),
+            PickerKind::PluginSetting => self
+                .plugin_select_target
+                .as_ref()
+                .and_then(|(plugin_id, key)| {
+                    self.plugins
+                        .iter()
+                        .find(|plugin| plugin.id == *plugin_id)?
+                        .settings
+                        .iter()
+                        .find(|setting| setting.key == *key)
+                })
+                .map(|setting| {
+                    setting
+                        .options
+                        .iter()
+                        .map(|(value, label)| PickerItem {
+                            label: label.clone(),
+                            value: value.clone(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
         }
     }
 
@@ -2141,6 +2348,22 @@ impl SettingsApp {
                 .unwrap_or(100)
                 .to_string(),
             PickerKind::Decorations => self.window_settings.decorations.key().to_owned(),
+            PickerKind::PluginSetting => self
+                .plugin_select_target
+                .as_ref()
+                .and_then(|(plugin_id, key)| {
+                    self.plugins
+                        .iter()
+                        .find(|plugin| plugin.id == *plugin_id)?
+                        .settings
+                        .iter()
+                        .find(|setting| setting.key == *key)
+                })
+                .map(|setting| match &setting.value {
+                    pages::PluginSettingValue::Select(value) => value.clone(),
+                    _ => String::new(),
+                })
+                .unwrap_or_default(),
         }
     }
 
@@ -2253,6 +2476,11 @@ impl SettingsApp {
             PickerKind::Decorations => {
                 if let Some(preference) = DecorationsPreference::from_key(&item.value) {
                     self.on_action(Action::SetDecorationsPreference(preference));
+                }
+            }
+            PickerKind::PluginSetting => {
+                if let Some((plugin_id, key)) = self.plugin_select_target.take() {
+                    self.set_plugin_setting_text(&plugin_id, &key, item.value.clone());
                 }
             }
         }
@@ -2445,6 +2673,12 @@ impl SettingsApp {
                         self.show_status(format!("{}: {err}", self.tr("Could not save preset")))
                     }
                 }
+            }
+            EditorPurpose::PluginSetting => {
+                let Some((plugin_id, key)) = self.plugin_edit_target.take() else {
+                    return;
+                };
+                self.set_plugin_setting_text(&plugin_id, &key, value);
             }
         }
     }
@@ -4126,6 +4360,18 @@ impl SettingsApp {
                     }
                 }
             }
+            Action::SetPluginSetting {
+                plugin_id,
+                key,
+                value,
+            } => self.set_plugin_setting_text(&plugin_id, &key, value),
+            Action::OpenPluginSettingEditor { plugin_id, key } => {
+                self.open_plugin_setting_editor(&plugin_id, &key)
+            }
+            Action::OpenPluginSettingPicker { plugin_id, key } => {
+                self.plugin_select_target = Some((plugin_id, key));
+                self.open_picker(PickerKind::PluginSetting);
+            }
         }
     }
 
@@ -4455,6 +4701,7 @@ fn nav_entries(i18n: &LunaI18n, query: &str) -> (NavList, Vec<Option<Page>>) {
             Page::Users,
             Page::Language,
             Page::Accessibility,
+            Page::Plugins,
             Page::System,
         ],
     ];
@@ -4900,6 +5147,7 @@ mod tests {
                 Page::Users,
                 Page::Language,
                 Page::Accessibility,
+                Page::Plugins,
                 Page::System,
             ]
         );
