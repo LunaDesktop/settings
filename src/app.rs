@@ -139,6 +139,8 @@ pub enum EditorPurpose {
     EqPresetName,
     /// Edycja tekstowego/liczbowego ustawienia wtyczki.
     PluginSetting,
+    /// Edycja nadpisanego koloru akcentu widgetu wtyczki.
+    PluginAccent,
 }
 
 /// Mały edytor tekstu (np. nazwa przestrzeni roboczej).
@@ -873,6 +875,10 @@ pub struct SettingsApp {
     pub plugin_edit_target: Option<(String, String)>,
     /// Którego ustawienia `select` dotyczy otwarty wybór.
     pub plugin_select_target: Option<(String, String)>,
+    /// Preferencje wyświetlania i stylu wtyczek (`~/.config/luna/plugins/prefs.json`).
+    pub plugin_prefs: libluna_plugins::PluginPrefs,
+    /// Wtyczka, której kolor akcentu jest edytowany w [`TextEditor`].
+    pub plugin_accent_target: Option<String>,
     /// Ustawienia dostępności (`~/.config/luna/accessibility.conf`).
     pub accessibility: libluna_core::AccessibilitySettings,
     /// Domyślne aplikacje (`xdg-mime`, wpisy `.desktop`).
@@ -1073,6 +1079,8 @@ impl SettingsApp {
             plugins: pages::load_installed_plugins(&language),
             plugin_edit_target: None,
             plugin_select_target: None,
+            plugin_prefs: libluna_plugins::PluginPrefs::load(&libluna_plugins::default_config_dir()),
+            plugin_accent_target: None,
             language,
             languages,
             icons,
@@ -1338,6 +1346,74 @@ impl SettingsApp {
     /// Ponownie wczytuje zainstalowane wtyczki i ich konfigurację.
     pub fn reload_plugins(&mut self) {
         self.plugins = pages::load_installed_plugins(&self.language);
+        self.plugin_prefs =
+            libluna_plugins::PluginPrefs::load(&libluna_plugins::default_config_dir());
+    }
+
+    fn save_plugin_prefs(&mut self) {
+        match self
+            .plugin_prefs
+            .save(&libluna_plugins::default_config_dir())
+        {
+            Ok(()) => self.show_status(self.tr("Display settings saved")),
+            Err(err) => self.show_status(format!(
+                "{}: {err}",
+                self.tr("Could not save plugin settings")
+            )),
+        }
+    }
+
+    /// Włącza/wyłącza całą wtyczkę.
+    pub fn set_plugin_enabled(&mut self, plugin_id: &str, enabled: bool) {
+        self.plugin_prefs.set_enabled(plugin_id, enabled);
+        self.save_plugin_prefs();
+    }
+
+    /// Włącza/wyłącza wtyczkę w jednym miejscu (`desktop`, `popup-settings`, …).
+    pub fn set_plugin_placement(&mut self, plugin_id: &str, placement: &str, on: bool) {
+        let Ok(placement) = serde_json::from_value::<libluna_plugins::Placement>(
+            serde_json::Value::String(placement.to_owned()),
+        ) else {
+            return;
+        };
+        let available = self
+            .plugins
+            .iter()
+            .find(|plugin| plugin.id == plugin_id)
+            .map(|plugin| plugin.placements.clone())
+            .unwrap_or_default();
+        self.plugin_prefs
+            .set_placement(plugin_id, placement, &available, on);
+        self.save_plugin_prefs();
+    }
+
+    /// Przełącza opcję stylu widgetu.
+    pub fn set_plugin_style_option(&mut self, plugin_id: &str, option: &str, value: bool) {
+        if self.plugin_prefs.set_style_flag(plugin_id, option, value) {
+            self.save_plugin_prefs();
+        }
+    }
+
+    /// Otwiera edytor nadpisanego koloru akcentu widgetu.
+    pub fn open_plugin_accent_editor(&mut self, plugin_id: &str) {
+        let Some(name) = self
+            .plugins
+            .iter()
+            .find(|plugin| plugin.id == plugin_id)
+            .map(|plugin| plugin.name.clone())
+        else {
+            return;
+        };
+        let current = self.plugin_prefs.preference(plugin_id).style.accent;
+        let mut entry = Entry::new("#rrggbb");
+        entry.set_text(&current);
+        entry.set_focused(true);
+        self.plugin_accent_target = Some(plugin_id.to_owned());
+        self.editor = Some(TextEditor {
+            title: format!("{} — {}", name, self.tr("Accent colour override")),
+            entry,
+            purpose: EditorPurpose::PluginAccent,
+        });
     }
 
     fn plugin_setting_kind(
@@ -2679,6 +2755,22 @@ impl SettingsApp {
                     return;
                 };
                 self.set_plugin_setting_text(&plugin_id, &key, value);
+            }
+            EditorPurpose::PluginAccent => {
+                let Some(plugin_id) = self.plugin_accent_target.take() else {
+                    return;
+                };
+                let accent = value.trim();
+                let valid = accent.is_empty()
+                    || (accent.len() == 7
+                        && accent.starts_with('#')
+                        && accent[1..].chars().all(|ch| ch.is_ascii_hexdigit()));
+                if !valid {
+                    self.show_status(self.tr("Invalid colour"));
+                    return;
+                }
+                self.plugin_prefs.set_accent(&plugin_id, accent);
+                self.save_plugin_prefs();
             }
         }
     }
@@ -4371,6 +4463,22 @@ impl SettingsApp {
             Action::OpenPluginSettingPicker { plugin_id, key } => {
                 self.plugin_select_target = Some((plugin_id, key));
                 self.open_picker(PickerKind::PluginSetting);
+            }
+            Action::SetPluginEnabled { plugin_id, enabled } => {
+                self.set_plugin_enabled(&plugin_id, enabled)
+            }
+            Action::SetPluginPlacement {
+                plugin_id,
+                placement,
+                enabled,
+            } => self.set_plugin_placement(&plugin_id, &placement, enabled),
+            Action::SetPluginStyleOption {
+                plugin_id,
+                option,
+                value,
+            } => self.set_plugin_style_option(&plugin_id, &option, value),
+            Action::OpenPluginAccentEditor { plugin_id } => {
+                self.open_plugin_accent_editor(&plugin_id)
             }
         }
     }

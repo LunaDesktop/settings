@@ -13,7 +13,7 @@ use libluna_core::{
     PanelLook, PanelPosition, ThemePreference, TrayStyle,
 };
 use libluna_i18n::LunaI18n;
-use libluna_plugins::{load_plugin_locale, Manifest, SettingValue};
+use libluna_plugins::{load_plugin_locale, Manifest, Placement as PluginPlacement, SettingValue};
 use libluna_render::ImageData;
 use libluna_widgets::IconName;
 use luna::equalizer::{Preset, BANDS, MAX_GAIN_DB};
@@ -443,6 +443,27 @@ pub enum Action {
         plugin_id: String,
         key: String,
     },
+    /// Włącza/wyłącza całą wtyczkę.
+    SetPluginEnabled {
+        plugin_id: String,
+        enabled: bool,
+    },
+    /// Włącza/wyłącza wyświetlanie wtyczki w danym miejscu.
+    SetPluginPlacement {
+        plugin_id: String,
+        placement: String,
+        enabled: bool,
+    },
+    /// Przełącza opcję stylu widgetu (`compact`, `show_title`, …).
+    SetPluginStyleOption {
+        plugin_id: String,
+        option: String,
+        value: bool,
+    },
+    /// Otwiera edycję nadpisanego koloru akcentu widgetu.
+    OpenPluginAccentEditor {
+        plugin_id: String,
+    },
 }
 
 /// Wartość ustawienia wtyczki wczytana z konfiguracji.
@@ -477,6 +498,8 @@ pub struct InstalledPlugin {
     pub author: String,
     pub description: String,
     pub license: Option<String>,
+    /// Placements declared in `plugin.json` (user can toggle each).
+    pub placements: Vec<PluginPlacement>,
     pub settings: Vec<PluginSettingField>,
 }
 
@@ -601,6 +624,7 @@ pub fn load_installed_plugins(locale: &str) -> Vec<InstalledPlugin> {
             author: manifest.author.clone(),
             description: manifest.display_description(locale),
             license: manifest.license.clone(),
+            placements: manifest.placements.clone(),
             settings,
         });
     }
@@ -4336,6 +4360,17 @@ fn row_with_optional_subtitle(
     built
 }
 
+fn placement_label(app: &SettingsApp, placement: PluginPlacement) -> String {
+    let key = match placement {
+        PluginPlacement::Desktop => "Desktop",
+        PluginPlacement::Panel => "Panel",
+        PluginPlacement::PopupCalendar => "Calendar popup",
+        PluginPlacement::PopupSettings => "Settings popup",
+        PluginPlacement::PopupNotifications => "Notifications popup",
+    };
+    app.tr(key)
+}
+
 fn plugins_page(app: &SettingsApp) -> Vec<Group> {
     if app.plugins.is_empty() {
         return vec![group(
@@ -4353,6 +4388,29 @@ fn plugins_page(app: &SettingsApp) -> Vec<Group> {
             rows.push(info_row(
                 format!("{} · v{}", plugin.name, plugin.version),
                 plugin.description.clone(),
+            ));
+        }
+        let pref = app.plugin_prefs.preference(&plugin.id);
+        rows.push(row_with_optional_subtitle(
+            app.tr("Show plugin"),
+            None,
+            Control::Switch(pref.enabled),
+            Action::SetPluginEnabled {
+                plugin_id: plugin.id.clone(),
+                enabled: !pref.enabled,
+            },
+        ));
+        for placement in &plugin.placements {
+            let on = pref.placement_enabled(*placement);
+            rows.push(row_with_optional_subtitle(
+                placement_label(app, *placement),
+                Some(app.tr("Show in this placement")),
+                Control::Switch(on),
+                Action::SetPluginPlacement {
+                    plugin_id: plugin.id.clone(),
+                    placement: placement.as_str().to_owned(),
+                    enabled: !on,
+                },
             ));
         }
         if plugin.settings.is_empty() {
@@ -4470,6 +4528,43 @@ fn plugins_page(app: &SettingsApp) -> Vec<Group> {
             }
         }
         groups.push(group(plugin.name.clone(), rows));
+
+        let mut style_rows = Vec::new();
+        let accent_value = pref
+            .style
+            .accent_override()
+            .map(str::to_owned)
+            .unwrap_or_else(|| app.tr("Theme default"));
+        style_rows.push(row_with_optional_subtitle(
+            app.tr("Accent colour override"),
+            Some(app.tr("Leave empty to use the plugin or theme colour")),
+            Control::Value(accent_value),
+            Action::OpenPluginAccentEditor {
+                plugin_id: plugin.id.clone(),
+            },
+        ));
+        for (label_key, option, on) in [
+            ("Compact card", "compact", pref.style.compact),
+            ("Show title", "show_title", pref.style.show_title),
+            ("Show subtitle", "show_subtitle", pref.style.show_subtitle),
+            ("Show body", "show_body", pref.style.show_body),
+            ("Show items", "show_items", pref.style.show_items),
+            ("Show progress", "show_progress", pref.style.show_progress),
+        ] {
+            style_rows.push(row(
+                app.tr(label_key),
+                Control::Switch(on),
+                Action::SetPluginStyleOption {
+                    plugin_id: plugin.id.clone(),
+                    option: option.to_owned(),
+                    value: !on,
+                },
+            ));
+        }
+        groups.push(group(
+            format!("{} · {}", plugin.name, app.tr("Widget style")),
+            style_rows,
+        ));
     }
     groups
 }
@@ -6155,6 +6250,7 @@ mod tests {
             author: "Luna".to_owned(),
             description: "Bieżąca pogoda".to_owned(),
             license: Some("GPL-3.0-or-later".to_owned()),
+            placements: vec![PluginPlacement::Desktop, PluginPlacement::PopupSettings],
             settings: vec![
                 PluginSettingField {
                     key: "city".to_owned(),
@@ -6194,10 +6290,25 @@ mod tests {
                 },
             ],
         }];
+        app.plugin_prefs.set_placement(
+            "weather",
+            PluginPlacement::PopupSettings,
+            &[PluginPlacement::Desktop, PluginPlacement::PopupSettings],
+            false,
+        );
         let groups = content_groups(&app);
-        assert_eq!(groups.len(), 1);
+        assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].title, "Pogoda");
         let rows = &groups[0].rows;
+        assert!(rows.iter().any(|row| row.title == tr("Show plugin")
+            && matches!(row.control, Control::Switch(true))
+            && matches!(row.action, Action::SetPluginEnabled { enabled: false, .. })));
+        assert!(rows
+            .iter()
+            .any(|row| row.title == tr("Desktop") && matches!(row.control, Control::Switch(true))));
+        assert!(rows.iter().any(|row| row.title == tr("Settings popup")
+            && matches!(row.control, Control::Switch(false))
+            && matches!(&row.action, Action::SetPluginPlacement { placement, enabled: true, .. } if placement == "popup-settings")));
         assert!(rows.iter().any(|row| row.title == "Miasto"
             && matches!(&row.control, Control::Value(value) if value == "Warszawa")
             && matches!(row.action, Action::OpenPluginSettingEditor { .. })));
@@ -6207,6 +6318,20 @@ mod tests {
         assert!(rows.iter().any(|row| row.title == "Pokaż wiatr"
             && matches!(row.control, Control::Switch(true))
             && matches!(&row.action, Action::SetPluginSetting { value, .. } if value == "false")));
+
+        assert_eq!(groups[1].title, format!("Pogoda · {}", tr("Widget style")));
+        let style_rows = &groups[1].rows;
+        assert!(style_rows
+            .iter()
+            .any(|row| row.title == tr("Accent colour override")
+                && matches!(&row.control, Control::Value(value) if value == &tr("Theme default"))
+                && matches!(row.action, Action::OpenPluginAccentEditor { .. })));
+        assert!(style_rows.iter().any(|row| row.title == tr("Compact card")
+            && matches!(row.control, Control::Switch(false))
+            && matches!(&row.action, Action::SetPluginStyleOption { option, value: true, .. } if option == "compact")));
+        assert!(style_rows.iter().any(
+            |row| row.title == tr("Show title") && matches!(row.control, Control::Switch(true))
+        ));
     }
 
     #[test]
