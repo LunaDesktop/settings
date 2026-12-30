@@ -13,7 +13,10 @@ use libluna_core::{
     PanelLook, PanelPosition, ThemePreference, TrayStyle,
 };
 use libluna_i18n::LunaI18n;
-use libluna_plugins::{load_plugin_locale, Manifest, Placement as PluginPlacement, SettingValue};
+use libluna_plugins::{
+    load_plugin_default_style, load_plugin_locale, Manifest, Placement as PluginPlacement,
+    SettingValue, WidgetStyle,
+};
 use libluna_render::ImageData;
 use libluna_widgets::IconName;
 use luna::equalizer::{Preset, BANDS, MAX_GAIN_DB};
@@ -427,6 +430,10 @@ pub enum Action {
     CheckUpdates,
     /// Otwiera Sklep na stronie aktualizacji.
     OpenStoreUpdates,
+    /// Otwiera podstronę ustawień wybranej wtyczki.
+    OpenPluginSettings {
+        plugin_id: String,
+    },
     /// Zapisuje ustawienie wtyczki (`value` jako tekst: bool/number/select/text).
     SetPluginSetting {
         plugin_id: String,
@@ -500,6 +507,8 @@ pub struct InstalledPlugin {
     pub license: Option<String>,
     /// Placements declared in `plugin.json` (user can toggle each).
     pub placements: Vec<PluginPlacement>,
+    /// Default widget style from `plugin.json` (`style`).
+    pub style: WidgetStyle,
     pub settings: Vec<PluginSettingField>,
 }
 
@@ -625,6 +634,7 @@ pub fn load_installed_plugins(locale: &str) -> Vec<InstalledPlugin> {
             description: manifest.display_description(locale),
             license: manifest.license.clone(),
             placements: manifest.placements.clone(),
+            style: load_plugin_default_style(&dir, &manifest),
             settings,
         });
     }
@@ -753,6 +763,8 @@ pub enum Control {
     },
     /// Wiersz z chevronem po prawej (podstrona / szczegóły).
     Chevron,
+    /// Mały przycisk z samą ikoną po prawej stronie wiersza.
+    IconButton(IconName),
     /// Miniatura tapety z zaznaczeniem.
     Wallpaper {
         path: PathBuf,
@@ -962,7 +974,10 @@ pub fn groups_for(app: &SettingsApp, page: Page) -> Vec<Group> {
         Page::Sound => sound(app),
         Page::Power => power(app),
         Page::Printers => printers(app),
-        Page::Plugins => plugins_page(app),
+        Page::Plugins => match &app.plugin_detail {
+            Some(plugin_id) => plugin_settings_page(app, plugin_id),
+            None => plugins_page(app),
+        },
         Page::System => system(app),
         Page::About => about(app),
     }
@@ -4381,191 +4396,230 @@ fn plugins_page(app: &SettingsApp) -> Vec<Group> {
             )],
         )];
     }
-    let mut groups = Vec::new();
-    for plugin in &app.plugins {
-        let mut rows = Vec::new();
-        if !plugin.description.trim().is_empty() {
-            rows.push(info_row(
-                format!("{} · v{}", plugin.name, plugin.version),
-                plugin.description.clone(),
-            ));
-        }
-        let pref = app.plugin_prefs.preference(&plugin.id);
+    let rows = app
+        .plugins
+        .iter()
+        .map(|plugin| {
+            let mut subtitle = format!("v{}", plugin.version);
+            if !plugin.author.trim().is_empty() {
+                subtitle.push_str(" · ");
+                subtitle.push_str(plugin.author.trim());
+            }
+            if !plugin.description.trim().is_empty() {
+                subtitle.push_str(" · ");
+                subtitle.push_str(plugin.description.trim());
+            }
+            let mut row = row_sub(
+                plugin.name.clone(),
+                subtitle,
+                Control::IconButton(IconName::Settings),
+                Action::OpenPluginSettings {
+                    plugin_id: plugin.id.clone(),
+                },
+            );
+            row.leading = Some(RowLeading::Icon(IconName::Component));
+            row
+        })
+        .collect();
+    vec![group(app.tr("Plugins"), rows)]
+}
+
+fn plugin_settings_page(app: &SettingsApp, plugin_id: &str) -> Vec<Group> {
+    let Some(plugin) = app.plugins.iter().find(|plugin| plugin.id == plugin_id) else {
+        return plugins_page(app);
+    };
+    let pref = app.plugin_prefs.preference(&plugin.id);
+    let effective = pref.style_for(
+        &WidgetStyle::system_default(PluginPlacement::Desktop),
+        &plugin.style,
+    );
+    let mut rows = Vec::new();
+    let heading = format!("{} · v{}", plugin.name, plugin.version);
+    if !plugin.description.trim().is_empty() {
+        rows.push(info_row(heading, plugin.description.clone()));
+    } else {
+        rows.push(value_row(app.tr("Version"), plugin.version.clone()));
+    }
+    if !plugin.author.trim().is_empty() {
+        rows.push(value_row(app.tr("Author"), plugin.author.clone()));
+    }
+    if let Some(license) = &plugin.license {
+        rows.push(value_row(app.tr("License"), license.clone()));
+    }
+    rows.push(row_with_optional_subtitle(
+        app.tr("Show plugin"),
+        None,
+        Control::Switch(pref.enabled),
+        Action::SetPluginEnabled {
+            plugin_id: plugin.id.clone(),
+            enabled: !pref.enabled,
+        },
+    ));
+    for placement in &plugin.placements {
+        let on = pref.placement_enabled(*placement, &plugin.placements);
         rows.push(row_with_optional_subtitle(
-            app.tr("Show plugin"),
-            None,
-            Control::Switch(pref.enabled),
-            Action::SetPluginEnabled {
+            placement_label(app, *placement),
+            Some(app.tr("Show in this placement")),
+            Control::Switch(on),
+            Action::SetPluginPlacement {
                 plugin_id: plugin.id.clone(),
-                enabled: !pref.enabled,
+                placement: placement.as_str().to_owned(),
+                enabled: !on,
             },
         ));
-        for placement in &plugin.placements {
-            let on = pref.placement_enabled(*placement);
-            rows.push(row_with_optional_subtitle(
-                placement_label(app, *placement),
-                Some(app.tr("Show in this placement")),
-                Control::Switch(on),
-                Action::SetPluginPlacement {
-                    plugin_id: plugin.id.clone(),
-                    placement: placement.as_str().to_owned(),
-                    enabled: !on,
-                },
-            ));
-        }
-        if plugin.settings.is_empty() {
-            rows.push(value_row(app.tr("Version"), plugin.version.clone()));
-            if !plugin.author.trim().is_empty() {
-                rows.push(value_row(app.tr("Author"), plugin.author.clone()));
+    }
+    if plugin.settings.is_empty() {
+        rows.push(info_row(
+            app.tr("This plugin has no configurable settings"),
+            app.tr("Settings are declared in plugin.json"),
+        ));
+    } else {
+        for setting in &plugin.settings {
+            let mut subtitle = setting.description.clone();
+            if let (Some(min), Some(max)) = (setting.min, setting.max) {
+                let range = format!(
+                    "{}–{}",
+                    format_plugin_number(min),
+                    format_plugin_number(max)
+                );
+                subtitle = Some(match subtitle {
+                    Some(text) if !text.trim().is_empty() => format!("{text} ({range})"),
+                    _ => range,
+                });
             }
-            if let Some(license) = &plugin.license {
-                rows.push(value_row(app.tr("License"), license.clone()));
-            }
-            rows.push(info_row(
-                app.tr("This plugin has no configurable settings"),
-                app.tr("Settings are declared in plugin.json"),
-            ));
-        } else {
-            for setting in &plugin.settings {
-                let mut subtitle = setting.description.clone();
-                if let (Some(min), Some(max)) = (setting.min, setting.max) {
-                    let range = format!(
-                        "{}–{}",
-                        format_plugin_number(min),
-                        format_plugin_number(max)
-                    );
-                    subtitle = Some(match subtitle {
-                        Some(text) if !text.trim().is_empty() => format!("{text} ({range})"),
-                        _ => range,
-                    });
-                }
-                let plugin_id = plugin.id.clone();
-                let key = setting.key.clone();
-                let built = match &setting.value {
-                    PluginSettingValue::Bool(on) => row_with_optional_subtitle(
+            let plugin_id = plugin.id.clone();
+            let key = setting.key.clone();
+            let built = match &setting.value {
+                PluginSettingValue::Bool(on) => row_with_optional_subtitle(
+                    setting.label.clone(),
+                    subtitle,
+                    Control::Switch(*on),
+                    Action::SetPluginSetting {
+                        plugin_id,
+                        key,
+                        value: (!*on).to_string(),
+                    },
+                ),
+                PluginSettingValue::Number(number) => {
+                    let mut text = format_plugin_number(*number);
+                    if let Some(unit) = &setting.unit {
+                        if !unit.trim().is_empty() {
+                            text.push(' ');
+                            text.push_str(unit);
+                        }
+                    }
+                    row_with_optional_subtitle(
                         setting.label.clone(),
                         subtitle,
-                        Control::Switch(*on),
-                        Action::SetPluginSetting {
-                            plugin_id,
-                            key,
-                            value: (!*on).to_string(),
-                        },
-                    ),
-                    PluginSettingValue::Number(number) => {
-                        let mut text = format_plugin_number(*number);
-                        if let Some(unit) = &setting.unit {
-                            if !unit.trim().is_empty() {
-                                text.push(' ');
-                                text.push_str(unit);
-                            }
-                        }
+                        Control::Value(text),
+                        Action::OpenPluginSettingEditor { plugin_id, key },
+                    )
+                }
+                PluginSettingValue::Text(text) => row_with_optional_subtitle(
+                    setting.label.clone(),
+                    subtitle,
+                    Control::Value(if text.trim().is_empty() {
+                        "—".to_owned()
+                    } else {
+                        text.clone()
+                    }),
+                    Action::OpenPluginSettingEditor { plugin_id, key },
+                ),
+                PluginSettingValue::Select(current) => {
+                    let options: Vec<String> = setting
+                        .options
+                        .iter()
+                        .map(|(_, label)| label.clone())
+                        .collect();
+                    if !options.is_empty() && options.len() <= 3 {
+                        let selected = setting
+                            .options
+                            .iter()
+                            .position(|(value, _)| value == current)
+                            .unwrap_or(0);
+                        let actions: Vec<Action> = setting
+                            .options
+                            .iter()
+                            .map(|(value, _)| Action::SetPluginSetting {
+                                plugin_id: plugin_id.clone(),
+                                key: key.clone(),
+                                value: value.clone(),
+                            })
+                            .collect();
                         row_with_optional_subtitle(
                             setting.label.clone(),
                             subtitle,
-                            Control::Value(text),
-                            Action::OpenPluginSettingEditor { plugin_id, key },
+                            Control::Segmented {
+                                options,
+                                selected,
+                                actions,
+                            },
+                            Action::None,
                         )
-                    }
-                    PluginSettingValue::Text(text) => row_with_optional_subtitle(
-                        setting.label.clone(),
-                        subtitle,
-                        Control::Value(if text.trim().is_empty() {
-                            "—".to_owned()
-                        } else {
-                            text.clone()
-                        }),
-                        Action::OpenPluginSettingEditor { plugin_id, key },
-                    ),
-                    PluginSettingValue::Select(current) => {
-                        let options: Vec<String> = setting
+                    } else {
+                        let label = setting
                             .options
                             .iter()
+                            .find(|(value, _)| value == current)
                             .map(|(_, label)| label.clone())
-                            .collect();
-                        if !options.is_empty() && options.len() <= 3 {
-                            let selected = setting
-                                .options
-                                .iter()
-                                .position(|(value, _)| value == current)
-                                .unwrap_or(0);
-                            let actions: Vec<Action> = setting
-                                .options
-                                .iter()
-                                .map(|(value, _)| Action::SetPluginSetting {
-                                    plugin_id: plugin_id.clone(),
-                                    key: key.clone(),
-                                    value: value.clone(),
-                                })
-                                .collect();
-                            row_with_optional_subtitle(
-                                setting.label.clone(),
-                                subtitle,
-                                Control::Segmented {
-                                    options,
-                                    selected,
-                                    actions,
-                                },
-                                Action::None,
-                            )
-                        } else {
-                            let label = setting
-                                .options
-                                .iter()
-                                .find(|(value, _)| value == current)
-                                .map(|(_, label)| label.clone())
-                                .unwrap_or_else(|| current.clone());
-                            row_with_optional_subtitle(
-                                setting.label.clone(),
-                                subtitle,
-                                Control::Select { value: label },
-                                Action::OpenPluginSettingPicker { plugin_id, key },
-                            )
-                        }
+                            .unwrap_or_else(|| current.clone());
+                        row_with_optional_subtitle(
+                            setting.label.clone(),
+                            subtitle,
+                            Control::Select { value: label },
+                            Action::OpenPluginSettingPicker { plugin_id, key },
+                        )
                     }
-                };
-                rows.push(built);
-            }
+                }
+            };
+            rows.push(built);
         }
-        groups.push(group(plugin.name.clone(), rows));
-
-        let mut style_rows = Vec::new();
-        let accent_value = pref
-            .style
-            .accent_override()
-            .map(str::to_owned)
-            .unwrap_or_else(|| app.tr("Theme default"));
-        style_rows.push(row_with_optional_subtitle(
-            app.tr("Accent colour override"),
-            Some(app.tr("Leave empty to use the plugin or theme colour")),
-            Control::Value(accent_value),
-            Action::OpenPluginAccentEditor {
-                plugin_id: plugin.id.clone(),
-            },
-        ));
-        for (label_key, option, on) in [
-            ("Compact card", "compact", pref.style.compact),
-            ("Show title", "show_title", pref.style.show_title),
-            ("Show subtitle", "show_subtitle", pref.style.show_subtitle),
-            ("Show body", "show_body", pref.style.show_body),
-            ("Show items", "show_items", pref.style.show_items),
-            ("Show progress", "show_progress", pref.style.show_progress),
-        ] {
-            style_rows.push(row(
-                app.tr(label_key),
-                Control::Switch(on),
-                Action::SetPluginStyleOption {
-                    plugin_id: plugin.id.clone(),
-                    option: option.to_owned(),
-                    value: !on,
-                },
-            ));
-        }
-        groups.push(group(
-            format!("{} · {}", plugin.name, app.tr("Widget style")),
-            style_rows,
-        ));
     }
+    let mut groups = vec![group(plugin.name.clone(), rows)];
+
+    let mut style_rows = Vec::new();
+    let accent_value = effective
+        .accent_override()
+        .map(str::to_owned)
+        .unwrap_or_else(|| app.tr("Theme default"));
+    style_rows.push(row_with_optional_subtitle(
+        app.tr("Accent colour override"),
+        Some(app.tr("Leave empty to use the plugin or theme colour")),
+        Control::Value(accent_value),
+        Action::OpenPluginAccentEditor {
+            plugin_id: plugin.id.clone(),
+        },
+    ));
+    for (label_key, option, on) in [
+        ("Compact card", "compact", effective.compact),
+        ("Show title", "show_title", effective.show_title),
+        ("Show subtitle", "show_subtitle", effective.show_subtitle),
+        ("Show body", "show_body", effective.show_body),
+        ("Show items", "show_items", effective.show_items),
+        ("Show progress", "show_progress", effective.show_progress),
+    ] {
+        let action = Action::SetPluginStyleOption {
+            plugin_id: plugin.id.clone(),
+            option: option.to_owned(),
+            value: !on,
+        };
+        if option == "show_progress" {
+            style_rows.push(row_with_optional_subtitle(
+                app.tr(label_key),
+                Some(app.tr(
+                    "Optional 0–1 bar at the bottom of the widget (e.g. humidity or air quality)",
+                )),
+                Control::Switch(on),
+                action,
+            ));
+        } else {
+            style_rows.push(row(app.tr(label_key), Control::Switch(on), action));
+        }
+    }
+    groups.push(group(
+        format!("{} · {}", plugin.name, app.tr("Widget style")),
+        style_rows,
+    ));
     groups
 }
 
@@ -6251,6 +6305,11 @@ mod tests {
             description: "Bieżąca pogoda".to_owned(),
             license: Some("GPL-3.0-or-later".to_owned()),
             placements: vec![PluginPlacement::Desktop, PluginPlacement::PopupSettings],
+            style: WidgetStyle {
+                accent: "#abcdef".to_owned(),
+                compact: true,
+                ..WidgetStyle::default()
+            },
             settings: vec![
                 PluginSettingField {
                     key: "city".to_owned(),
@@ -6290,12 +6349,25 @@ mod tests {
                 },
             ],
         }];
+        app.plugin_prefs = libluna_plugins::PluginPrefs::default();
         app.plugin_prefs.set_placement(
             "weather",
             PluginPlacement::PopupSettings,
             &[PluginPlacement::Desktop, PluginPlacement::PopupSettings],
             false,
         );
+        // Lista wtyczek: nazwa + ikona ustawień otwierająca podstronę.
+        let list = content_groups(&app);
+        assert_eq!(list.len(), 1);
+        assert!(list[0].rows.iter().any(|row|
+            row.title == "Pogoda"
+                && matches!(row.control, Control::IconButton(IconName::Settings))
+                && matches!(&row.action, Action::OpenPluginSettings { plugin_id } if plugin_id == "weather")));
+
+        // Kliknięcie ikony otwiera osobną kartę z ustawieniami wtyczki.
+        app.open_plugin_settings("weather");
+        assert_eq!(app.plugin_detail.as_deref(), Some("weather"));
+        assert!(app.can_go_back());
         let groups = content_groups(&app);
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].title, "Pogoda");
@@ -6321,17 +6393,25 @@ mod tests {
 
         assert_eq!(groups[1].title, format!("Pogoda · {}", tr("Widget style")));
         let style_rows = &groups[1].rows;
+        // Domyślny styl dyktuje libLuna: akcent z motywu, karta pełna na pulpicie.
         assert!(style_rows
             .iter()
             .any(|row| row.title == tr("Accent colour override")
                 && matches!(&row.control, Control::Value(value) if value == &tr("Theme default"))
                 && matches!(row.action, Action::OpenPluginAccentEditor { .. })));
-        assert!(style_rows.iter().any(|row| row.title == tr("Compact card")
-            && matches!(row.control, Control::Switch(false))
-            && matches!(&row.action, Action::SetPluginStyleOption { option, value: true, .. } if option == "compact")));
+        assert!(style_rows.iter().any(|row|
+            row.title == tr("Compact card")
+                && matches!(row.control, Control::Switch(false))
+                && matches!(&row.action, Action::SetPluginStyleOption { option, value: true, .. } if option == "compact")));
         assert!(style_rows.iter().any(
             |row| row.title == tr("Show title") && matches!(row.control, Control::Switch(true))
         ));
+
+        // Powrót zamyka podstronę wtyczki i wraca do listy.
+        app.on_action(Action::Back);
+        assert!(app.plugin_detail.is_none());
+        assert_eq!(app.page, Page::Plugins);
+        assert!(!app.can_go_back());
     }
 
     #[test]

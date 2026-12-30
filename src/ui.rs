@@ -21,13 +21,13 @@ use libluna_widgets::{
     paint_hero_chip, paint_hero_disc, paint_hero_info, paint_hero_visual_card, paint_icon,
     paint_icon_themed, paint_soft_glow, scrollbar_hover_at, ui_scale, ActionRow, AppearancePreview,
     AppearanceTile, Avatar, Button, ButtonVariant, CheckButton, ColorSwatches, ControlsSide, Entry,
-    HeaderBar, HeroLayout as StatusHeroLayout, IconName, IconTile, IconTileStyle, PaintCtx,
-    PreferencesGroup, PreferencesPage, ScrollDrag, Slider, Switch, TextClipboardCommand, Toolbar,
-    ToolbarAction, ToolbarLayout, ToolbarState, ViewSwitcher, WindowControl,
+    HeaderBar, HeroLayout as StatusHeroLayout, IconButton, IconName, IconTile, IconTileStyle,
+    PaintCtx, PreferencesGroup, PreferencesPage, ScrollDrag, Slider, Switch, TextClipboardCommand,
+    Toolbar, ToolbarAction, ToolbarLayout, ToolbarState, ViewSwitcher, WindowControl,
 };
 
-use crate::app::{parent_page, WallpaperPicker, WallpaperTarget};
 use crate::app::{AccountField, AccountForm, AdminPurpose, SettingsApp, TextPasteTarget};
+use crate::app::{WallpaperPicker, WallpaperTarget};
 use crate::pages::{self, AccentTarget, Action, Control, Group, Page, RowLeading, SliderKind};
 use luna::equalizer::{BANDS, BAND_LABELS, MAX_GAIN_DB};
 use luna::notifications::Placement;
@@ -3230,10 +3230,23 @@ const TOOLBAR_INFO: usize = 1;
 
 /// Pasek narzędzi nad treścią (widget libLuny): pigułka tytułu, „wstecz”, wyszukiwarka, Info.
 fn settings_toolbar(app: &SettingsApp) -> Toolbar {
+    let (title, icon) = if app.page == Page::Plugins {
+        if let Some(plugin) = app
+            .plugin_detail
+            .as_deref()
+            .and_then(|id| app.plugins.iter().find(|plugin| plugin.id == id))
+        {
+            (plugin.name.clone(), IconName::Component)
+        } else {
+            (app.tr(app.page.title_key()), app.page.icon())
+        }
+    } else {
+        (app.tr(app.page.title_key()), app.page.icon())
+    };
     Toolbar::new()
-        .title(app.tr(app.page.title_key()))
-        .icon(app.page.icon())
-        .back(parent_page(app.page).is_some())
+        .title(title)
+        .icon(icon)
+        .back(app.can_go_back())
         .action(
             ToolbarAction::new(TOOLBAR_SEARCH, IconName::Search).active(app.nav_query.is_focused()),
         )
@@ -3568,6 +3581,7 @@ fn row_is_clickable(row: &pages::Row) -> bool {
         | Control::PanelLook { .. }
         | Control::Avatar { .. }
         | Control::Chevron
+        | Control::IconButton(_)
         | Control::ThemePreview { .. } => true,
         _ => false,
     }
@@ -3913,6 +3927,11 @@ fn paint_row(
                 button.paint(ctx, rect);
             }
         }
+        Control::IconButton(icon) => {
+            let mut button = IconButton::new(*icon);
+            button.set_hovered(control_hovered);
+            button.paint(ctx, control);
+        }
         Control::Equalizer { bands, active } => {
             paint_equalizer(ctx, control, bands, *active, pointer, &theme);
         }
@@ -4214,6 +4233,7 @@ fn control_width(control: &Control, row_width: f64, theme: &Theme, text: &dyn Te
         }
         Control::ThemePreview { .. } => 238.0,
         Control::Chevron => 24.0,
+        Control::IconButton(_) => 32.0,
         Control::Wallpaper { .. } => 96.0,
         Control::WallpaperGallery { .. } => visual_control_width(row_width, theme, 0.62, 560.0),
         Control::PanelPosition { .. } => visual_control_width(row_width, theme, 0.58, 440.0),
@@ -4299,6 +4319,9 @@ fn control_rect_for(
         ),
         Control::Chevron => {
             Rect::from_xywh(suffix.right() - 24.0, suffix.center().y - 12.0, 24.0, 24.0)
+        }
+        Control::IconButton(_) => {
+            Rect::from_xywh(suffix.right() - 32.0, suffix.center().y - 16.0, 32.0, 32.0)
         }
         Control::Check(_) => {
             let size = theme.metrics.check.size;
@@ -5010,6 +5033,12 @@ fn handle_click(
                     }
                     break;
                 }
+            }
+        }
+        Control::IconButton(icon) => {
+            let button = IconButton::new(*icon);
+            if button.click_at(hit.control, p) || hit.rect.contains(p) {
+                app.on_action(hit.row.action.clone());
             }
         }
         Control::Equalizer { .. } => {
@@ -8300,6 +8329,64 @@ mod tests {
             app.action_tasks.len() + usize::from(app.bluetooth_snapshot.is_some()) > 0,
             "akcja ma się uruchomić w tle"
         );
+    }
+
+    #[test]
+    fn plugin_list_gear_opens_settings_page_and_back_returns() {
+        let theme = Theme::dark();
+        let text = TextEngine::none();
+        let size = Size::new(1080.0, 760.0);
+        let mut app = SettingsApp::new(&ThemeSettings::load());
+        app.demo = true;
+        app.page = Page::Plugins;
+        app.plugin_prefs = libluna_plugins::PluginPrefs::default();
+        app.plugins = vec![pages::InstalledPlugin {
+            id: "weather".to_owned(),
+            name: "Pogoda".to_owned(),
+            version: "1.3.0".to_owned(),
+            author: "Luna".to_owned(),
+            description: "Bieżąca pogoda".to_owned(),
+            license: None,
+            placements: vec![libluna_plugins::Placement::Desktop],
+            style: libluna_plugins::WidgetStyle::default(),
+            settings: Vec::new(),
+        }];
+        app.scroll = libluna_widgets::ScrollArea::new();
+        let lay = layout(size, &theme);
+        let groups = pages::groups(&app);
+        let hit = row_hits(
+            &groups,
+            content_viewport(&app, lay.viewport),
+            &theme,
+            &text,
+            app.scroll.offset(),
+        )
+        .into_iter()
+        .find(|hit| hit.row.title == "Pogoda")
+        .expect("wiersz wtyczki");
+        let gear = Event::PointerButton(PointerEvent {
+            position: hit.control.center(),
+            button: PointerButton::Left,
+            state: ButtonState::Pressed,
+            modifiers: Modifiers::NONE,
+        });
+        handle_events(&mut app, &[gear], size, &theme, &text);
+        assert_eq!(app.plugin_detail.as_deref(), Some("weather"));
+        assert!(app.can_go_back());
+
+        // Pasek narzędzi pokazuje nazwę wtyczki i przycisk wstecz.
+        let toolbar = settings_toolbar(&app);
+        let tb = toolbar_layout(&toolbar, &lay, &theme, &text);
+        let back = tb.back.expect("przycisk wstecz");
+        let click_back = Event::PointerButton(PointerEvent {
+            position: back.center(),
+            button: PointerButton::Left,
+            state: ButtonState::Pressed,
+            modifiers: Modifiers::NONE,
+        });
+        handle_events(&mut app, &[click_back], size, &theme, &text);
+        assert!(app.plugin_detail.is_none());
+        assert_eq!(app.page, Page::Plugins);
     }
 
     #[test]

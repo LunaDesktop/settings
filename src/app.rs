@@ -871,6 +871,8 @@ pub struct SettingsApp {
     pub color_target: Option<String>,
     /// Zainstalowane wtyczki i ich konfiguracja (strona „Wtyczki”).
     pub plugins: Vec<pages::InstalledPlugin>,
+    /// Otwarta podstrona ustawień wtyczki (gdy `page == Page::Plugins`).
+    pub plugin_detail: Option<String>,
     /// Które ustawienie wtyczki edytuje otwarty [`TextEditor`].
     pub plugin_edit_target: Option<(String, String)>,
     /// Którego ustawienia `select` dotyczy otwarty wybór.
@@ -1077,6 +1079,7 @@ impl SettingsApp {
             font_dir: libluna_core::fonts::default_browse_dir(),
             font_entries: Vec::new(),
             plugins: pages::load_installed_plugins(&language),
+            plugin_detail: None,
             plugin_edit_target: None,
             plugin_select_target: None,
             plugin_prefs: libluna_plugins::PluginPrefs::load(&libluna_plugins::default_config_dir()),
@@ -1273,7 +1276,8 @@ impl SettingsApp {
     }
 
     pub fn go_to(&mut self, page: Page) {
-        if self.page != page {
+        let had_detail = self.plugin_detail.take().is_some();
+        if self.page != page || had_detail {
             self.page = page;
             self.nav_reveal = true;
             self.scroll = ScrollArea::new();
@@ -1305,6 +1309,29 @@ impl SettingsApp {
             }
             self.refresh_page(page);
         }
+    }
+
+    /// Otwiera podstronę ustawień wybranej wtyczki (przycisk z ikoną ustawień).
+    pub fn open_plugin_settings(&mut self, plugin_id: &str) {
+        if !self.plugins.iter().any(|plugin| plugin.id == plugin_id) {
+            return;
+        }
+        self.page = Page::Plugins;
+        self.plugin_detail = Some(plugin_id.to_owned());
+        self.scroll = ScrollArea::new();
+        self.info_scroll = ScrollArea::new();
+        self.nav_reveal = true;
+        let selected = self
+            .nav_pages
+            .iter()
+            .position(|page| *page == Some(Page::Plugins));
+        self.nav.set_selected(selected);
+    }
+
+    /// Czy pasek narzędzi ma pokazać przycisk „wstecz”.
+    pub fn can_go_back(&self) -> bool {
+        (self.page == Page::Plugins && self.plugin_detail.is_some())
+            || parent_page(self.page).is_some()
     }
 
     /// Wraca na górę treści (np. po zmianie frazy wyszukiwania).
@@ -1355,7 +1382,7 @@ impl SettingsApp {
             .plugin_prefs
             .save(&libluna_plugins::default_config_dir())
         {
-            Ok(()) => self.show_status(self.tr("Display settings saved")),
+            Ok(()) => self.show_status(self.tr("Plugin settings saved")),
             Err(err) => self.show_status(format!(
                 "{}: {err}",
                 self.tr("Could not save plugin settings")
@@ -1389,22 +1416,38 @@ impl SettingsApp {
 
     /// Przełącza opcję stylu widgetu.
     pub fn set_plugin_style_option(&mut self, plugin_id: &str, option: &str, value: bool) {
-        if self.plugin_prefs.set_style_flag(plugin_id, option, value) {
+        let defaults = self
+            .plugins
+            .iter()
+            .find(|plugin| plugin.id == plugin_id)
+            .map(|plugin| plugin.style.clone())
+            .unwrap_or_default();
+        if self
+            .plugin_prefs
+            .set_style_flag(plugin_id, option, value, &defaults)
+        {
             self.save_plugin_prefs();
         }
     }
 
     /// Otwiera edytor nadpisanego koloru akcentu widgetu.
     pub fn open_plugin_accent_editor(&mut self, plugin_id: &str) {
-        let Some(name) = self
+        let Some((name, defaults)) = self
             .plugins
             .iter()
             .find(|plugin| plugin.id == plugin_id)
-            .map(|plugin| plugin.name.clone())
+            .map(|plugin| (plugin.name.clone(), plugin.style.clone()))
         else {
             return;
         };
-        let current = self.plugin_prefs.preference(plugin_id).style.accent;
+        let current = self
+            .plugin_prefs
+            .preference(plugin_id)
+            .style_for(
+                &libluna_plugins::WidgetStyle::system_default(libluna_plugins::Placement::Desktop),
+                &defaults,
+            )
+            .accent;
         let mut entry = Entry::new("#rrggbb");
         entry.set_text(&current);
         entry.set_focused(true);
@@ -2769,7 +2812,13 @@ impl SettingsApp {
                     self.show_status(self.tr("Invalid colour"));
                     return;
                 }
-                self.plugin_prefs.set_accent(&plugin_id, accent);
+                let defaults = self
+                    .plugins
+                    .iter()
+                    .find(|plugin| plugin.id == plugin_id)
+                    .map(|plugin| plugin.style.clone())
+                    .unwrap_or_default();
+                self.plugin_prefs.set_accent(&plugin_id, accent, &defaults);
                 self.save_plugin_prefs();
             }
         }
@@ -3709,8 +3758,13 @@ impl SettingsApp {
         match action {
             Action::None => {}
             Action::GoToPage(page) => self.go_to(page),
+            Action::OpenPluginSettings { plugin_id } => self.open_plugin_settings(&plugin_id),
             Action::Back => {
-                if let Some(parent) = parent_page(self.page) {
+                if self.page == Page::Plugins && self.plugin_detail.take().is_some() {
+                    self.scroll = ScrollArea::new();
+                    self.info_scroll = ScrollArea::new();
+                    self.nav_reveal = true;
+                } else if let Some(parent) = parent_page(self.page) {
                     self.go_to(parent);
                 }
             }
