@@ -311,8 +311,10 @@ pub enum Action {
     // — Panel —
     /// Krawędź ekranu, do której przyklejony jest panel (góra/dół/lewa/prawa).
     SetPanelPosition(libluna_core::PanelPosition),
-    /// Wygląd panelu (klasyczny Luna albo pływający, zaokrąglony pasek).
+    /// Wygląd panelu (klasyczny Luna, pływający albo rozdzielony pasek + dock).
     SetPanelLook(libluna_core::PanelLook),
+    /// Globalne menu aktywnej aplikacji na górnym pasku.
+    SetGlobalMenu(bool),
     /// Wygląd paska tytułu rysowanego przez kompozytor (SSD).
     SetDecorationsPreference(DecorationsPreference),
     /// Sposób pokazywania tray’a: same ikony albo ikona + nazwa.
@@ -461,6 +463,11 @@ pub enum Action {
         placement: String,
         enabled: bool,
     },
+    /// Włącza/wyłącza pseudo-aplikację wtyczki w launcherze.
+    SetPluginPseudoApp {
+        plugin_id: String,
+        enabled: bool,
+    },
     /// Przełącza opcję stylu widgetu (`compact`, `show_title`, …).
     SetPluginStyleOption {
         plugin_id: String,
@@ -507,6 +514,8 @@ pub struct InstalledPlugin {
     pub license: Option<String>,
     /// Placements declared in `plugin.json` (user can toggle each).
     pub placements: Vec<PluginPlacement>,
+    /// Whether `plugin.json` asks for a launcher pseudo-app by default.
+    pub pseudo_app: bool,
     /// Default widget style from `plugin.json` (`style`).
     pub style: WidgetStyle,
     pub settings: Vec<PluginSettingField>,
@@ -634,6 +643,7 @@ pub fn load_installed_plugins(locale: &str) -> Vec<InstalledPlugin> {
             description: manifest.display_description(locale),
             license: manifest.license.clone(),
             placements: manifest.placements.clone(),
+            pseudo_app: manifest.pseudo_app,
             style: load_plugin_default_style(&dir, &manifest),
             settings,
         });
@@ -1613,21 +1623,30 @@ fn general(app: &SettingsApp) -> Vec<Group> {
         .icon(IconName::Monitor),
         row_sub(
             app.tr("Panel look"),
-            app.tr("A full-width bar or a floating rounded bar"),
+            app.tr("A full-width bar, floating bar, or split top bar and dock"),
             Control::PanelLook {
-                options: vec![app.tr("Luna"), app.tr("Floating")],
+                options: vec![app.tr("Luna"), app.tr("Floating"), app.tr("Split")],
                 selected: match app.panel.look {
                     PanelLook::Luna => 0,
                     PanelLook::Floating => 1,
+                    PanelLook::Split => 2,
                 },
                 actions: vec![
                     Action::SetPanelLook(PanelLook::Luna),
                     Action::SetPanelLook(PanelLook::Floating),
+                    Action::SetPanelLook(PanelLook::Split),
                 ],
             },
             Action::None,
         )
         .icon(IconName::Desktop),
+        row_sub(
+            app.tr("Global menu"),
+            app.tr("Show the active application menu in the top bar"),
+            Control::Switch(app.panel.global_menu),
+            Action::SetGlobalMenu(!app.panel.global_menu),
+        )
+        .icon(IconName::Menu),
         row_sub(
             app.tr("Tray"),
             app.tr("Show only icons or icon with the application name"),
@@ -4082,24 +4101,49 @@ pub fn shortcut_action_label(action: libluna_core::ShortcutAction, i18n: &LunaI1
 
 fn power(app: &SettingsApp) -> Vec<Group> {
     let battery_rows = match app.battery {
-        Some(b) => vec![
-            value_row(app.tr("Level"), format!("{}%", b.percent)),
-            value_row(
-                app.tr("Status"),
-                if b.charging {
-                    app.tr("Charging")
-                } else {
-                    app.tr("Discharging")
-                },
-            ),
-            value_row(
-                app.tr("Remaining time"),
-                match b.minutes {
-                    Some(m) if m > 0 => format!("{} h {} min", m / 60, m % 60),
-                    _ => "—".to_owned(),
-                },
-            ),
-        ],
+        Some(b) => {
+            let mut rows = vec![
+                value_row(app.tr("Level"), format!("{}%", b.percent)),
+                value_row(
+                    app.tr("Status"),
+                    if b.charging {
+                        app.tr("Charging")
+                    } else {
+                        app.tr("Discharging")
+                    },
+                ),
+            ];
+            if b.charging {
+                rows.push(value_row(
+                    app.tr("Time to full"),
+                    match b.minutes_to_full {
+                        Some(m) if m > 0 => format!("{} h {} min", m / 60, m % 60),
+                        _ => "—".to_owned(),
+                    },
+                ));
+            } else {
+                rows.push(value_row(
+                    app.tr("Remaining time"),
+                    match b.minutes {
+                        Some(m) if m > 0 => format!("{} h {} min", m / 60, m % 60),
+                        _ => "—".to_owned(),
+                    },
+                ));
+            }
+            if let Some(health) = b.health {
+                rows.push(value_row(app.tr("Health"), format!("{health}%")));
+            }
+            if let Some(cycles) = b.cycles {
+                rows.push(value_row(app.tr("Charge cycles"), cycles.to_string()));
+            }
+            if let Some(watts) = b.power_watts {
+                rows.push(value_row(app.tr("Power draw"), format!("{watts:.1} W")));
+            }
+            if let Some(temp) = b.temperature_c {
+                rows.push(value_row(app.tr("Temperature"), format!("{temp:.1} °C")));
+            }
+            rows
+        }
         None => vec![value_row(app.tr("Battery"), app.tr("No battery (desktop)"))],
     };
 
@@ -4453,6 +4497,16 @@ fn plugin_settings_page(app: &SettingsApp, plugin_id: &str) -> Vec<Group> {
         Action::SetPluginEnabled {
             plugin_id: plugin.id.clone(),
             enabled: !pref.enabled,
+        },
+    ));
+    let pseudo_on = pref.pseudo_app_enabled(plugin.pseudo_app);
+    rows.push(row_with_optional_subtitle(
+        app.tr("Launcher app"),
+        Some(app.tr("Adds an icon to the launcher that opens the plugin's full window")),
+        Control::Switch(pseudo_on),
+        Action::SetPluginPseudoApp {
+            plugin_id: plugin.id.clone(),
+            enabled: !pseudo_on,
         },
     ));
     for placement in &plugin.placements {
@@ -6305,6 +6359,7 @@ mod tests {
             description: "Bieżąca pogoda".to_owned(),
             license: Some("GPL-3.0-or-later".to_owned()),
             placements: vec![PluginPlacement::Desktop, PluginPlacement::PopupSettings],
+            pseudo_app: true,
             style: WidgetStyle {
                 accent: "#abcdef".to_owned(),
                 compact: true,

@@ -150,11 +150,12 @@ fn paint_wallpaper_control(
         let badge = Rect::from_xywh(control.right() - 20.0, control.y() + 4.0, 16.0, 16.0);
         ctx.scene
             .fill_rounded_rect(badge, badge.width() / 2.0, theme.colors.accent);
-        paint_icon(
+        paint_icon_themed(
             ctx,
             IconName::Check,
             Rect::from_xywh(badge.x() + 3.0, badge.y() + 3.0, 10.0, 10.0),
             theme.colors.accent_fg,
+            IconTheme::Monochrome,
         );
     }
 }
@@ -629,7 +630,7 @@ fn paint_monitor_tile(
         let gap = 6.0;
         let block_h = icon_size + gap + name_size + 6.0 + caption;
         let top = rect.center().y - block_h / 2.0;
-        paint_icon(
+        paint_icon_themed(
             ctx,
             IconName::Monitor,
             Rect::from_xywh(rect.center().x - icon_size / 2.0, top, icon_size, icon_size),
@@ -638,6 +639,7 @@ fn paint_monitor_tile(
             } else {
                 theme.colors.text.scale_alpha(0.85)
             },
+            IconTheme::Monochrome,
         );
         let name_y = top + icon_size + gap + name_size / 2.0;
         (name_y, name_y + name_size / 2.0 + 6.0 + caption / 2.0)
@@ -679,11 +681,12 @@ fn paint_monitor_tile(
     if tile.primary && rect.width() >= 56.0 && rect.height() >= 40.0 {
         let center = Point::new(rect.x() + 14.0, rect.y() + 14.0);
         ctx.scene.fill_circle(center, 8.5, theme.colors.accent);
-        paint_icon(
+        paint_icon_themed(
             ctx,
             IconName::Star,
             Rect::from_xywh(center.x - 5.0, center.y - 5.0, 10.0, 10.0),
             theme.colors.accent_fg,
+            IconTheme::Monochrome,
         );
     }
 }
@@ -1514,7 +1517,7 @@ fn paint_auth_preview(
     ctx.scene
         .fill_circle(disc, disc_r, accent.scale_alpha(0.22));
     let icon_size = disc_r * 1.08;
-    paint_icon(
+    paint_icon_themed(
         ctx,
         if lock { IconName::Lock } else { IconName::User },
         Rect::from_xywh(
@@ -1524,6 +1527,7 @@ fn paint_auth_preview(
             icon_size,
         ),
         accent,
+        IconTheme::Monochrome,
     );
     let dot_r = (card_w * 0.022).clamp(1.4, 2.6);
     let dot_gap = dot_r * 3.2;
@@ -1688,7 +1692,7 @@ fn paint_default_apps_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
         }
         paint_visual_card_bg(ctx, *tile, false, hover, &theme);
         let icon_size = (tile.width().min(tile.height()) * 0.44).clamp(12.0, 26.0);
-        paint_icon(
+        paint_icon_themed(
             ctx,
             pages::category_icon(index),
             Rect::from_xywh(
@@ -1702,6 +1706,7 @@ fn paint_default_apps_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
             } else {
                 theme.colors.dim_text
             },
+            IconTheme::Monochrome,
         );
         if assigned {
             ctx.scene.fill_circle(
@@ -1867,7 +1872,7 @@ fn paint_users_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
         ctx.scene
             .fill_circle(rect.center(), badge / 2.0, theme.colors.accent);
         let icon = badge * 0.56;
-        paint_icon(
+        paint_icon_themed(
             ctx,
             IconName::Lock,
             Rect::from_xywh(
@@ -1877,6 +1882,7 @@ fn paint_users_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
                 icon,
             ),
             theme.colors.accent_fg,
+            IconTheme::Monochrome,
         );
     }
 
@@ -2389,7 +2395,6 @@ fn paint_theme_preview(
     let gap = 8.0;
     let total = shown * size + (shown - 1.0).max(0.0) * gap;
     let left = rect.right() - 8.0 - total;
-    let mono = icon_theme.is_monochrome() || libluna_core::icons::active_icon_set().is_some();
     for (index, icon) in icons.iter().take(4).enumerate() {
         let r = Rect::from_xywh(
             left + index as f64 * (size + gap),
@@ -2397,18 +2402,17 @@ fn paint_theme_preview(
             size,
             size,
         );
-        if mono {
-            paint_icon(ctx, *icon, r, theme.colors.text);
-        } else {
-            ctx.scene
-                .fill_rounded_rect(r, theme.radius.small, accent.color().scale_alpha(0.16));
-            paint_icon(
-                ctx,
-                *icon,
-                Rect::from_xywh(r.x() + 4.0, r.y() + 4.0, 10.0, 10.0),
-                accent.color(),
-            );
-        }
+        paint_icon_themed(
+            ctx,
+            *icon,
+            r,
+            if icon_theme.is_monochrome() {
+                theme.colors.text
+            } else {
+                accent.color()
+            },
+            icon_theme,
+        );
     }
 }
 
@@ -2584,11 +2588,12 @@ fn paint_wallpaper_gallery(
         if tile.selected {
             let center = Point::new(rect.right() - 13.0, rect.y() + 13.0);
             ctx.scene.fill_circle(center, 9.0, theme.colors.accent);
-            paint_icon(
+            paint_icon_themed(
                 ctx,
                 IconName::Check,
                 Rect::from_xywh(center.x - 5.0, center.y - 5.0, 10.0, 10.0),
                 theme.colors.accent_fg,
+                IconTheme::Monochrome,
             );
         }
     }
@@ -2710,17 +2715,31 @@ fn paint_panel_look_cards(
         } else {
             theme.colors.dim_text.scale_alpha(0.65)
         };
-        let bar = if index == 0 {
-            Rect::from_xywh(screen.x(), screen.y(), screen.width(), 5.0)
-        } else {
-            Rect::from_xywh(
-                screen.x() + 6.0,
-                screen.y() + 6.0,
-                (screen.width() - 12.0).max(8.0),
+        if index == 2 {
+            // Rozdzielony: cienki górny pasek (Global Menu + tray) i osobny dolny dock.
+            let top = Rect::from_xywh(screen.x(), screen.y(), screen.width(), 4.0);
+            ctx.scene.fill_rounded_rect(top, 1.5, color);
+            let dock_w = (screen.width() * 0.62).max(16.0);
+            let dock = Rect::from_xywh(
+                screen.center().x - dock_w / 2.0,
+                screen.bottom() - 8.5,
+                dock_w,
                 5.5,
-            )
-        };
-        ctx.scene.fill_rounded_rect(bar, 2.5, color);
+            );
+            ctx.scene.fill_rounded_rect(dock, 2.75, color);
+        } else {
+            let bar = if index == 0 {
+                Rect::from_xywh(screen.x(), screen.y(), screen.width(), 5.0)
+            } else {
+                Rect::from_xywh(
+                    screen.x() + 6.0,
+                    screen.y() + 6.0,
+                    (screen.width() - 12.0).max(8.0),
+                    5.5,
+                )
+            };
+            ctx.scene.fill_rounded_rect(bar, 2.5, color);
+        }
         ctx.label_center(
             rect.center().x,
             rect.bottom() - 14.0,
@@ -2854,6 +2873,7 @@ fn paint_desktop_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect, text: &
         let look = match app.panel.look {
             libluna_core::PanelLook::Luna => app.tr("Luna"),
             libluna_core::PanelLook::Floating => app.tr("Floating"),
+            libluna_core::PanelLook::Split => app.tr("Split"),
         };
         let mut cx = x;
         cx += paint_hero_chip(ctx, cx, chip_y, &position, true, &theme) + 6.0;
@@ -2978,6 +2998,10 @@ fn paint_desktop_hero_icons(app: &SettingsApp, ctx: &mut PaintCtx, screen: Rect)
 
 fn paint_desktop_hero_panel(app: &SettingsApp, ctx: &mut PaintCtx, screen: Rect) {
     let theme = *ctx.theme;
+    if app.panel.look == libluna_core::PanelLook::Split {
+        paint_desktop_hero_split_panel(app, ctx, screen);
+        return;
+    }
     let position = app.panel.position;
     let floating = app.panel.look == libluna_core::PanelLook::Floating;
     let margin = if floating { 7.0 } else { 0.0 };
@@ -3118,6 +3142,135 @@ fn paint_desktop_hero_panel(app: &SettingsApp, ctx: &mut PaintCtx, screen: Rect)
             dot * 0.75,
             theme.colors.text.scale_alpha(0.75),
         );
+    }
+}
+
+fn paint_desktop_hero_split_panel(app: &SettingsApp, ctx: &mut PaintCtx, screen: Rect) {
+    let theme = *ctx.theme;
+    let fill = frosted_bg(&theme, theme.colors.headerbar_bg);
+
+    // 1) Górny pasek systemowy (Global Menu + zegar + tray).
+    let top_h = (screen.height() * 0.10).clamp(13.0, 17.0);
+    let top = Rect::from_xywh(screen.x(), screen.y(), screen.width(), top_h);
+    ctx.scene.fill_rect(top, fill);
+    ctx.scene.fill_rect(
+        Rect::from_xywh(top.x(), top.bottom() - 1.0, top.width(), 1.0),
+        theme.colors.border.scale_alpha(0.8),
+    );
+    let cy = top.center().y;
+    let dot = (top_h * 0.15).clamp(1.8, 2.6);
+    ctx.scene
+        .fill_circle(Point::new(top.x() + top_h * 0.55, cy), dot, theme.colors.accent);
+    // Pozycje Global Menu po lewej.
+    if app.panel.shows_global_menu() {
+        let mut mx = top.x() + top_h * 1.0;
+        for (i, w) in [22.0, 16.0, 18.0, 15.0].into_iter().enumerate() {
+            if mx + w > top.center().x - 20.0 {
+                break;
+            }
+            let h = if i == 0 { 4.2 } else { 3.2 };
+            let c = if i == 0 {
+                theme.colors.text.scale_alpha(0.85)
+            } else {
+                theme.colors.dim_text.scale_alpha(0.65)
+            };
+            ctx.scene
+                .fill_rounded_rect(Rect::from_xywh(mx, cy - h / 2.0, w, h), h / 2.0, c);
+            mx += w + 6.0;
+        }
+    }
+    // Prawa strona: tray + zegar.
+    let mut tx = top.right() - top_h * 0.55;
+    for _ in 0..3 {
+        ctx.scene
+            .fill_circle(Point::new(tx, cy), dot * 0.72, theme.colors.dim_text.scale_alpha(0.85));
+        tx -= top_h * 0.55;
+    }
+
+    // 2) Osobny pływający Dock na wybranej krawędzi (dół/lewo/prawo).
+    let dock_pos = app.panel.dock_position();
+    let margin = 6.0;
+    let dock = match dock_pos {
+        libluna_core::PanelPosition::Left => {
+            let w = (screen.width() * 0.068).clamp(14.0, 18.0);
+            let h = ((screen.height() - top_h) * 0.56).clamp(44.0, 96.0);
+            Rect::from_xywh(
+                screen.x() + margin,
+                top.bottom() + (screen.height() - top_h - h) / 2.0,
+                w,
+                h,
+            )
+        }
+        libluna_core::PanelPosition::Right => {
+            let w = (screen.width() * 0.068).clamp(14.0, 18.0);
+            let h = ((screen.height() - top_h) * 0.56).clamp(44.0, 96.0);
+            Rect::from_xywh(
+                screen.right() - margin - w,
+                top.bottom() + (screen.height() - top_h - h) / 2.0,
+                w,
+                h,
+            )
+        }
+        _ => {
+            let h = (screen.height() * 0.13).clamp(16.0, 22.0);
+            let w = (screen.width() * 0.44).clamp(72.0, 148.0);
+            Rect::from_xywh(
+                screen.center().x - w / 2.0,
+                screen.bottom() - margin - h,
+                w,
+                h,
+            )
+        }
+    };
+    let radius = dock.width().min(dock.height()) * 0.42;
+    ctx.scene.fill_rounded_rect(
+        Rect::from_xywh(dock.x(), dock.y() + 1.5, dock.width(), dock.height()),
+        radius,
+        Color::BLACK.with_alpha(0.18),
+    );
+    ctx.scene.fill_rounded_rect(dock, radius, fill);
+    ctx.scene
+        .stroke_rounded_rect(dock, radius, 1.0, theme.colors.border.scale_alpha(0.85));
+
+    let count = 5;
+    if dock_pos.is_horizontal() {
+        let icon_s = (dock.height() * 0.56).clamp(7.0, 12.0);
+        let gap = 5.0;
+        let total = count as f64 * icon_s + (count - 1) as f64 * gap;
+        let start = dock.center().x - total / 2.0;
+        for i in 0..count {
+            let r = Rect::from_xywh(
+                start + i as f64 * (icon_s + gap),
+                dock.center().y - icon_s / 2.0,
+                icon_s,
+                icon_s,
+            );
+            let col = if i == 0 {
+                theme.colors.accent
+            } else {
+                theme.colors.text.scale_alpha(0.32 + (i % 2) as f32 * 0.18)
+            };
+            ctx.scene.fill_rounded_rect(r, 3.0, col);
+        }
+    } else {
+        let icon_s = (dock.width() * 0.56).clamp(7.0, 11.0);
+        let gap = 5.0;
+        let total = count as f64 * icon_s + (count - 1) as f64 * gap;
+        let start = dock.center().y - total / 2.0;
+        for i in 0..count {
+            let r = Rect::from_xywh(
+                dock.center().x - icon_s / 2.0,
+                start + i as f64 * (icon_s + gap),
+                icon_s,
+                icon_s,
+            );
+            let col = if i == 0 {
+                theme.colors.accent
+            } else {
+                theme.colors.text.scale_alpha(0.32 + (i % 2) as f32 * 0.18)
+            };
+            ctx.scene.fill_rounded_rect(r, 3.0, col);
+        }
     }
 }
 
@@ -3798,8 +3951,6 @@ fn paint_row(
             button.paint(ctx, control);
         }
         Control::IconStrip(icons) => {
-            let mono = icon_theme.is_monochrome();
-            let external = libluna_core::icons::active_icon_set().is_some();
             let size = 20.0;
             let gap = 8.0;
             for (index, icon) in icons.iter().enumerate() {
@@ -3809,20 +3960,7 @@ fn paint_row(
                     size,
                     size,
                 );
-                if external {
-                    // Zestaw zewnętrzny ma własne kolory — bez tła akcentu.
-                    paint_icon(ctx, *icon, r, theme.colors.text);
-                } else if mono {
-                    paint_icon(ctx, *icon, r, theme.colors.text);
-                } else {
-                    ctx.scene.fill_rounded_rect(
-                        r,
-                        theme.radius.small,
-                        theme.colors.accent.scale_alpha(0.16),
-                    );
-                    let inner = Rect::from_xywh(r.x() + 4.0, r.y() + 4.0, 12.0, 12.0);
-                    paint_icon(ctx, *icon, inner, theme.colors.accent);
-                }
+                paint_icon_themed(ctx, *icon, r, theme.colors.text, icon_theme);
                 if pointer.is_some_and(|p| r.contains(p)) {
                     ctx.scene.stroke_rounded_rect(
                         r,
@@ -4453,6 +4591,15 @@ pub fn handle_events(
     text: &dyn TextLayout,
 ) {
     apply_paste(app, events);
+    // Zawsze aktualizuj pozycję kursora przed obsługą modali/pickerów/dialogów,
+    // żeby kontrolki wyboru i przyciski podświetlały się pod kursorem w każdym oknie.
+    for event in events {
+        match event {
+            Event::PointerMotion { position, .. } => app.pointer = Some(*position),
+            Event::PointerLeave => app.pointer = None,
+            _ => {}
+        }
+    }
     // Brak zdarzeń (tylko timer/animacja): nic do obsłużenia poza odsłonięciem
     // wybranej strony w sidebarze. Wcześniej budowaliśmy wtedy całą stronę
     // ustawień drugi raz w każdej klatce.
@@ -4825,9 +4972,19 @@ pub fn handle_events(
                 )
                 .contains(scroll.position) =>
             {
-                app.scroll.handle_wheel(event);
+                app.scroll.handle_wheel_smooth(event, theme.reduce_motion);
             }
-            Event::Scroll(_) => {}
+            Event::ScrollStop { position, .. }
+                if edge_scrollbar_viewport(
+                    content_viewport(app, lay.viewport),
+                    Rect::from_size(size),
+                    theme,
+                )
+                .contains(*position) =>
+            {
+                app.scroll.handle_wheel_smooth(event, theme.reduce_motion);
+            }
+            Event::Scroll(_) | Event::ScrollStop { .. } => {}
             _ => {}
         }
     }
@@ -5143,13 +5300,18 @@ fn handle_picker_events(app: &mut SettingsApp, events: &[Event], size: Size, the
     for event in events {
         match event {
             Event::PointerMotion { position, .. } => {
+                app.pointer = Some(*position);
                 app.picker_hover = picker_row_at(app, &lay, *position);
             }
-            Event::PointerLeave => app.picker_hover = None,
+            Event::PointerLeave => {
+                app.pointer = None;
+                app.picker_hover = None;
+            }
             Event::PointerButton(button)
                 if button.state == ButtonState::Pressed && button.button == PointerButton::Left =>
             {
                 let p = button.position;
+                app.pointer = Some(p);
                 if !lay.card.contains(p) {
                     app.picker = None;
                     continue;
@@ -5171,6 +5333,8 @@ fn handle_picker_events(app: &mut SettingsApp, events: &[Event], size: Size, the
                 if let Some(picker) = &mut app.picker {
                     picker.scroll = (picker.scroll + step).clamp(0.0, max);
                 }
+                app.pointer = Some(scroll.position);
+                app.picker_hover = picker_row_at(app, &lay, scroll.position);
             }
             Event::Key(key) if key.state == ButtonState::Pressed => {
                 let clipboard = app
@@ -5310,7 +5474,13 @@ fn paint_picker(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
             }
             if item.value == current {
                 let check = Rect::from_xywh(row.right() - 22.0, row.center().y - 7.0, 14.0, 14.0);
-                paint_icon(ctx, IconName::Check, check, theme.colors.accent);
+                paint_icon_themed(
+                    ctx,
+                    IconName::Check,
+                    check,
+                    theme.colors.accent,
+                    IconTheme::Monochrome,
+                );
             }
         }
         ctx.scene.pop_clip();
@@ -6323,7 +6493,12 @@ fn handle_info_events(
                 }
             }
             Event::Scroll(scroll) if content.contains(scroll.position) => {
-                app.info_scroll.handle_wheel(event);
+                app.info_scroll
+                    .handle_wheel_smooth(event, theme.reduce_motion);
+            }
+            Event::ScrollStop { position, .. } if content.contains(*position) => {
+                app.info_scroll
+                    .handle_wheel_smooth(event, theme.reduce_motion);
             }
             Event::Key(key) if key.state == ButtonState::Pressed && key.keysym == 0xff1b => {
                 app.close_info_sheet();
@@ -6730,7 +6905,7 @@ fn paint_wallpaper_picker(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
     } else {
         IconName::List
     };
-    paint_icon(
+    paint_icon_themed(
         ctx,
         toggle_icon,
         Rect::from_xywh(
@@ -6740,6 +6915,7 @@ fn paint_wallpaper_picker(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
             18.0,
         ),
         theme.colors.dim_text,
+        IconTheme::Monochrome,
     );
 
     // Ścieżka + plakietka miejsca docelowego.
@@ -6962,13 +7138,12 @@ fn paint_wallpaper_list(
                 name.to_owned()
             }
         };
-        let icon = if is_dir || is_parent {
-            IconName::Files
-        } else {
-            IconName::Image
-        };
         let icon_rect = Rect::from_xywh(row.x() + 8.0, row.center().y - 8.0, 16.0, 16.0);
-        paint_icon(ctx, icon, icon_rect, theme.colors.dim_text);
+        if is_dir || is_parent {
+            libluna_widgets::icon::folder(ctx, theme.colors.dim_text, icon_rect);
+        } else {
+            paint_icon(ctx, IconName::Image, icon_rect, theme.colors.dim_text);
+        }
         ctx.label_left(
             row.x() + 32.0,
             row.center().y,
@@ -7060,11 +7235,12 @@ fn paint_wallpaper_image_tile(
             .stroke_rounded_rect(tile, radius, 2.0, theme.colors.accent);
         let center = Point::new(preview.right() - 14.0, preview.y() + 14.0);
         ctx.scene.fill_circle(center, 10.0, theme.colors.accent);
-        paint_icon(
+        paint_icon_themed(
             ctx,
             IconName::Check,
             Rect::from_xywh(center.x - 6.0, center.y - 6.0, 12.0, 12.0),
             theme.colors.accent_fg,
+            IconTheme::Monochrome,
         );
     }
 }
@@ -7092,16 +7268,15 @@ fn paint_wallpaper_folder_tile(
         .fill_rounded_rect(preview, theme.radius.small, theme.colors.shade);
     ctx.scene
         .stroke_rounded_rect(preview, theme.radius.small, 1.0, theme.colors.border);
-    paint_icon(
+    libluna_widgets::icon::folder(
         ctx,
-        IconName::Files,
+        theme.colors.dim_text,
         Rect::from_xywh(
             preview.center().x - 22.0,
-            preview.center().y - 22.0,
+            preview.center().y - 18.0,
             44.0,
-            44.0,
+            36.0,
         ),
-        theme.colors.dim_text,
     );
     let name = if is_parent {
         app.tr("Up").to_owned()
@@ -7152,11 +7327,12 @@ fn paint_wallpaper_more_tile(
     let center = preview.center();
     ctx.scene
         .fill_circle(center, 22.0, theme.colors.accent.scale_alpha(0.18));
-    paint_icon(
+    paint_icon_themed(
         ctx,
         IconName::Plus,
         Rect::from_xywh(center.x - 12.0, center.y - 12.0, 24.0, 24.0),
         theme.colors.accent,
+        IconTheme::Monochrome,
     );
     ctx.label_center(
         tile.center().x,
@@ -7239,19 +7415,20 @@ fn paint_wallpaper_sheet(
             let icon = match source.key {
                 "Home folder" => IconName::Home,
                 "System wallpapers" => IconName::Image,
-                _ => IconName::Files,
+                _ => IconName::Folder,
             };
             (icon, app.tr(source.key).to_owned())
         } else if index == picker.sources.len() {
             (IconName::Star, app.tr("Surprise me").to_owned())
         } else {
-            (IconName::Files, app.tr("Browse the disk…").to_owned())
+            (IconName::Folder, app.tr("Browse the disk…").to_owned())
         };
-        paint_icon(
+        paint_icon_themed(
             ctx,
             icon,
             Rect::from_xywh(row.x() + 12.0, row.center().y - 9.0, 18.0, 18.0),
             theme.colors.dim_text,
+            IconTheme::Monochrome,
         );
         ctx.label_left(
             row.x() + 42.0,
@@ -7267,11 +7444,12 @@ fn paint_wallpaper_sheet(
             weight::NORMAL,
             theme.colors.text,
         );
-        paint_icon(
+        paint_icon_themed(
             ctx,
             IconName::ChevronRight,
             Rect::from_xywh(row.right() - 28.0, row.center().y - 8.0, 16.0, 16.0),
             theme.colors.dim_text.scale_alpha(0.8),
+            IconTheme::Monochrome,
         );
     }
 }
@@ -8348,6 +8526,7 @@ mod tests {
             description: "Bieżąca pogoda".to_owned(),
             license: None,
             placements: vec![libluna_plugins::Placement::Desktop],
+            pseudo_app: false,
             style: libluna_plugins::WidgetStyle::default(),
             settings: Vec::new(),
         }];

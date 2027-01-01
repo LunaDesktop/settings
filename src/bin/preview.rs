@@ -64,6 +64,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         percent: 82,
         charging: false,
         minutes: Some(200),
+        minutes_to_full: None,
+        health: Some(92),
+        cycles: Some(120),
+        power_watts: Some(8.4),
+        temperature_c: Some(31.5),
     });
     app.dnd = false;
     app.power_saver = false;

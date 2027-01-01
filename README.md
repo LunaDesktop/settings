@@ -17,6 +17,10 @@ cargo run --bin preview -- --dark /tmp/luna-settings.png
 
 Full documentation: [`docs/settings.md`](https://github.com/LunaDesktop/monorepo/blob/main/docs/settings.md).
 
+## Demo
+
+![Luna Settings](docs/images/demo-settings.gif)
+
 ## Screenshots
 
 ![Appearance settings](docs/images/luna-settings-appearance.png)
